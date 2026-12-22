@@ -22,6 +22,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -496,7 +497,7 @@ def read_changes(cat: Catalogue, key: str, report: Report = quiet, *, full: bool
         cat.conn.execute("INSERT INTO tracker_info (tracker_key, shape, read_at, read_upto, read_note) VALUES "
                          "(?, ?, ?, ?, ?) ON CONFLICT(tracker_key) DO UPDATE SET shape = excluded.shape, "
                          "read_at = excluded.read_at, read_upto = excluded.read_upto, read_note = excluded.read_note",
-                         (key, json.dumps(shape), now(), result.get("to") or (info["read_upto"] if info else None),
+                         (key, json.dumps(shape), now(), result.get("to") or _read_upto(info),
                           result.get("note")))
     _relink(cat, key, asset, shape)
     _label_suggestions(cat)
@@ -547,32 +548,65 @@ def _kind(before: Any, after: Any) -> str:
     return "new" if not b and a else "removed" if b and not a else "changed"
 
 
-def _days(values) -> Any:
-    """A pandas Series of change dates as 'YYYY-MM-DD' text ('' when it isn't a date). UK-style 03/11/2026 is
-    read day first when any value shows it must be (a first number over 12)."""
+_SLASHED = r"^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})(?!\d)"   # 03/11/2026, 3.11.26, with or without a time after it
+
+
+def _text_series(values) -> Any:
+    return values.astype("string").fillna("").str.strip()
+
+
+def _day_order(values) -> str:
+    """How these dates put day and month: "day" (31/12/2026), "month" (12/31/2026), "clear" (2026-12-31, nothing to
+    decide) or "" when every date could be either (03/11/2026)."""
+    parts = _text_series(values).str.extract(_SLASHED).dropna()
+    if not len(parts):
+        return "clear"
+    first, second = parts[0].astype(int), parts[1].astype(int)
+    day, month = int((first > 12).sum()), int((second > 12).sum())
+    if not day and not month:
+        return ""
+    return "day" if day >= month else "month"
+
+
+def _likely_order(values) -> str:
+    """For dates that could be either way round: day first, unless that puts some in the future that month first
+    doesn't (a file of changes only holds dates that have been)."""
+    after = {o: int((_days(values, o) > _today()).sum()) for o in ("day", "month")}
+    return "month" if after["month"] < after["day"] else "day"
+
+
+def _today() -> str:
+    return (date.today() + timedelta(days=1)).isoformat()   # a day's grace for time zones
+
+
+def _days(values, order: str = "day") -> Any:
+    """A pandas Series of change dates as 'YYYY-MM-DD' text ('' when it isn't a date), 03/11/2026 read as `order`
+    says ("month" for month first, else day first)."""
     import pandas as pd
-    text = values.astype("string").fillna("").str.strip()
-    sample = text[text != ""].head(500)
-    dayfirst = bool(sample.str.match(r"^(1[3-9]|2\d|3[01])[/.-]\d{1,2}[/.-]\d{2,4}").any())
-    iso = sample.str.match(r"^\d{4}-\d{2}-\d{2}").mean() if len(sample) else 0
-    if iso > 0.9:
-        out = text.str.slice(0, 10)
-        return out.where(out.str.match(r"^\d{4}-\d{2}-\d{2}$"), "")
-    try:
-        parsed = pd.to_datetime(text, errors="coerce", dayfirst=dayfirst, format="mixed")
-    except (TypeError, ValueError):
-        parsed = pd.to_datetime(text, errors="coerce", dayfirst=dayfirst)
-    return parsed.dt.strftime("%Y-%m-%d").fillna("")
+    text = _text_series(values)
+    out = text.str.extract(r"^(\d{4}-\d{2}-\d{2})(?!\d)")[0]
+    left = out.isna() & (text != "")
+    if left.any():
+        rest = text[left]
+        slashed = rest.str.match(_SLASHED)
+        for some, dayfirst in ((rest[slashed], order != "month"), (rest[~slashed], False)):
+            if len(some):
+                try:
+                    parsed = pd.to_datetime(some, errors="coerce", dayfirst=dayfirst, format="mixed")
+                except (TypeError, ValueError):   # odd mixes, such as some with a time zone
+                    parsed = pd.to_datetime(some, errors="coerce", dayfirst=dayfirst, utc=True, format="mixed")
+                out[some.index] = parsed.dt.strftime("%Y-%m-%d")
+    return out.fillna("").astype("string")
 
 
-def _count_frame(df, shape: dict, c: _Counts, cut: str | None) -> None:
+def _count_frame(df, shape: dict, c: _Counts, cut: str | None, order: str = "day") -> None:
     """Add one chunk of rows to the counts. Rows before `cut` (a day) are skipped: they were counted by the last
     read. (Keys seen again on the cut day add to their count twice; which keys changed stays right.)"""
     import pandas as pd
     n = len(df)
     if not n:
         return
-    day = _days(df[shape["date"]]) if shape.get("date") in df else pd.Series([""] * n, index=df.index)
+    day = _days(df[shape["date"]], order) if shape.get("date") in df else pd.Series([""] * n, index=df.index)
     if cut:
         keep = (day >= cut) | (day == "")
         df, day = df[keep], day[keep]
@@ -618,12 +652,19 @@ def _count_frame(df, shape: dict, c: _Counts, cut: str | None) -> None:
             g = kf.groupby(["t", "c", "v"], sort=False)["d"].agg(["size", "max"])
             for (t, col, v), row in g.iterrows():
                 c.add_keys(t, col, v, int(row["size"]), row["max"] or None)
-    days = day[day != ""]
+    days = day[(day != "") & (day <= _today())]   # a mistyped or "no end" date (9999-12-31) isn't how far it was read
     if len(days):
         lo, hi = days.min(), days.max()
         c.first = min(filter(None, (c.first, lo)))
         c.last = max(filter(None, (c.last, hi)))
     c.rows += len(df)
+
+
+def _read_upto(info, key: str = "read_upto") -> str | None:
+    """The day up to which a tracker was read, or None to read it all: never, or a date in the future was taken for
+    it (before 2.34), after which newer changes were skipped."""
+    upto = info[key] if info else None
+    return upto if upto and upto[:10] <= _today() else None
 
 
 def _read_file(cat: Catalogue, asset: dict, shape: dict, info, report: Report, full: bool) -> dict[str, Any]:
@@ -635,21 +676,18 @@ def _read_file(cat: Catalogue, asset: dict, shape: dict, info, report: Report, f
         raise FileNotFoundError(f"Can't open {path}: is the folder still there?")
     st = path.stat()
     prior = _loads(shape.get("_read"))
-    upto = info["read_upto"] if info else None
-    incremental = bool(not full and upto and prior.get("size") and st.st_size >= prior["size"]
-                       and st.st_mtime >= prior.get("mtime", 0))
-    cut = upto[:10] if incremental else None
+    upto = _read_upto(info)
     usecols = [shape[r] for r in ("date", "column", "label", "before", "after", "table", "operation", "key")
                if shape.get(r)]
-    c = _Counts(KEY_CAP - (_key_count(cat, asset["key"]) if incremental else 0))
     suffix = path.suffix.lower()
     total = asset["attrs"].get("row_count") or 0
+    df = None
     if suffix in (".xlsx", ".xlsm", ".xls"):
         df = pd.read_excel(path, usecols=lambda x: x in usecols, dtype=str)
-        _count_frame(df, shape, c, cut)
+        chunks = [df]
     elif suffix == ".parquet":
         df = pd.read_parquet(path, columns=usecols)
-        _count_frame(df, shape, c, cut)
+        chunks = [df]
     else:
         enc = "utf-8-sig"
         for enc in ("utf-8-sig", "cp1252"):
@@ -660,20 +698,51 @@ def _read_file(cat: Catalogue, asset: dict, shape: dict, info, report: Report, f
             except UnicodeDecodeError:
                 continue
         sep = _sniff_delimiter(head)
-        reader = pd.read_csv(path, sep=sep, encoding=enc, usecols=lambda x: x in usecols, dtype=str,
-                             chunksize=CHUNK_ROWS, encoding_errors="replace", on_bad_lines="skip")
-        done = 0
-        for chunk in reader:
-            _count_frame(chunk, shape, c, cut)
-            done += len(chunk)
-            report(f"read {done:,} rows" + (f" of about {total:,}" if total else ""), min(done, total or done),
-                   total or done)
+
+        def read(columns: list[str]) -> Any:
+            return pd.read_csv(path, sep=sep, encoding=enc, usecols=lambda x: x in columns, dtype=str,
+                               chunksize=CHUNK_ROWS, encoding_errors="replace", on_bad_lines="skip")
+        chunks = read(usecols)
+    # One way round for the whole file: decided from the date column alone, reading on until a date settles it.
+    order = _file_order(shape, prior, [df] if df is not None else lambda: read([shape["date"]]))
+    incremental = bool(not full and upto and prior.get("size") and st.st_size >= prior["size"]
+                       and st.st_mtime >= prior.get("mtime", 0) and order in ("clear", prior.get("order")))
+    cut = upto[:10] if incremental else None
+    c = _Counts(KEY_CAP - (_key_count(cat, asset["key"]) if incremental else 0))
+    done = 0
+    for chunk in chunks:
+        _count_frame(chunk, shape, c, cut, order)
+        done += len(chunk)
+        report(f"read {done:,} rows" + (f" of about {total:,}" if total else ""), min(done, total or done),
+               total or done)
     _save_counts(cat, asset["key"], c, cut)
     extra = _extras(cat, asset["key"], shape, c)
-    extra["_read"] = {"size": st.st_size, "mtime": st.st_mtime}
+    extra["_read"] = {"size": st.st_size, "mtime": st.st_mtime, "order": order}
     note = _note(c, incremental, cut)
     return {"rows": c.rows, "changes": sum(c.counts.values()), "from": c.first, "to": c.last or upto, "note": note,
             "shape_extra": extra}
+
+
+def _file_order(shape: dict, prior: dict, dates: Any) -> str:
+    """"day", "month" or "clear" (see _day_order) for a whole file. `dates`: its chunks, or a function that opens
+    them again."""
+    if not shape.get("date"):
+        return "clear"
+    first, seen = None, False
+    for chunk in dates() if callable(dates) else dates:
+        if shape["date"] not in chunk:
+            return "clear"
+        found = _day_order(chunk[shape["date"]])
+        if found in ("day", "month"):
+            return found
+        if found == "clear":
+            if not seen:   # the first rows are 2026-11-03: the file writes its dates that way
+                return "clear"
+            continue
+        first, seen = (chunk[shape["date"]] if first is None else first), True
+    if first is None:
+        return "clear"
+    return prior.get("order") if prior.get("order") in ("day", "month") else _likely_order(first)
 
 
 def _key_count(cat: Catalogue, key: str) -> int:
@@ -744,17 +813,21 @@ def sql_queries(asset: dict, shape: dict, cut: str | None) -> list[tuple[str, st
     else:
         col = f"N'{WIDE_COLUMN}'"
         kind = f"CAST({_q(shape['operation'])} AS nvarchar(20))" if shape.get("operation") else "'changed'"
+    def grouped(*parts: str) -> str:
+        """GROUP BY the parts that read a column: SQL Server refuses to group by a constant (Msg 164)."""
+        real = [p for p in dict.fromkeys(parts) if "[" in p]
+        return f" GROUP BY {', '.join(real)}" if real else ""
     out = [("change counts", f"SELECT {table} AS tbl, {day} AS day, {col} AS col, {kind} AS kind, COUNT(*) AS n "
-                             f"FROM {obj} WITH (NOLOCK){where} GROUP BY {table}, {day}, {col}, {kind}")]
+                             f"FROM {obj} WITH (NOLOCK){where}{grouped(table, day, col, kind)}")]
     if shape["layout"] == "long" and shape.get("label"):
         lab = f"CAST({_q(shape['label'])} AS nvarchar(256))"
         out.append(("field names", f"SELECT {col} AS col, {lab} AS label, COUNT(*) AS n FROM {obj} WITH (NOLOCK)"
-                                   f"{where} GROUP BY {col}, {lab}"))
+                                   f"{where}{grouped(col, lab)}"))
     if shape["layout"] == "long" and shape.get("key"):
         kv = f"CAST({_q(shape['key'])} AS nvarchar(200))"
         out.append(("keys affected", f"SELECT TOP ({KEY_CAP}) {table} AS tbl, {col} AS col, {kv} AS k, COUNT(*) AS n, "
-                                     f"MAX({day}) AS last_day FROM {obj} WITH (NOLOCK){where} GROUP BY {table}, {col}, "
-                                     f"{kv} ORDER BY COUNT(*) DESC"))
+                                     f"MAX({day}) AS last_day FROM {obj} WITH (NOLOCK){where}"
+                                     f"{grouped(table, col, kv)} ORDER BY COUNT(*) DESC"))
     return out
 
 
@@ -766,7 +839,7 @@ def _read_sql(cat: Catalogue, asset: dict, shape: dict, info, report: Report, fu
     src = next((s for s in sources if s.name.lower() == asset["source"].lower()), None)
     if src is None:
         raise ValueError(f"No SQL Server source called {asset['source']} in your config.")
-    upto = info["read_upto"] if info else None
+    upto = _read_upto(info)
     cut = upto[:10] if upto and not full and shape.get("date") else None
     queries = sql_queries(asset, shape, cut)
     pacer = Pacer(cat, src.name)
@@ -786,7 +859,7 @@ def _read_sql(cat: Catalogue, asset: dict, shape: dict, info, report: Report, fu
                     c.counts[(t or "", d, col or "", k if k in ("new", "changed", "removed") else "changed")] += int(n)
                     c.tables[t or ""] += int(n)
                     c.rows += int(n)
-                    if d:
+                    if d and d <= _today():
                         c.first = min(filter(None, (c.first, d)))
                         c.last = max(filter(None, (c.last, d)))
                 elif purpose == "field names":

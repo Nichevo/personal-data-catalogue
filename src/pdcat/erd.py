@@ -19,7 +19,7 @@ import uuid
 from collections import Counter, defaultdict
 from typing import Any
 
-from .store import Catalogue, now
+from .store import Catalogue, like_escape, now
 
 STOP = {"tbl", "vw", "v", "t", "dim", "fact", "stg", "tmp", "temp", "the", "and", "of", "by"}
 
@@ -33,7 +33,7 @@ def databases(cat: Catalogue) -> list[dict[str, Any]]:
 def tables(cat: Catalogue, db_key: str) -> dict[str, dict[str, Any]]:
     return {r["key"]: {**dict(r), "attrs": json.loads(r["attrs"])} for r in cat.conn.execute(
         "SELECT key, kind, name, attrs FROM assets WHERE kind IN ('table', 'view') AND status = 'active' AND "
-        "(parent = ? OR key LIKE ?) ORDER BY name", (db_key, db_key + "/%"))}
+        "(parent = ? OR key LIKE ? ESCAPE '\\') ORDER BY name", (db_key, like_escape(db_key) + "/%"))}
 
 
 def _edges(cat: Catalogue, keys: set[str]) -> dict[tuple[str, str], float]:

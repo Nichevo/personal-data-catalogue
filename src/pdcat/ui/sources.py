@@ -9,7 +9,7 @@ import streamlit as st
 from pdcat.scanprogress import find_files, gb, size_up, size_warning
 from pdcat.store import MANUAL_SOURCE, Catalogue
 
-from .common import asset_button, go, page_title
+from .common import asset_button, edit_key, go, page_title
 from .scan_status import ScanStatus, after_scan_with_status
 
 
@@ -138,7 +138,8 @@ def bulk_add(cat: Catalogue) -> None:
         if not preview:
             return
         df = pd.DataFrame(preview)
-        edited = st.data_editor(df, hide_index=True, width="stretch", key="bulk-table",
+        table_key = edit_key("bulk-table", df, ["path", "add"])
+        edited = st.data_editor(df, hide_index=True, width="stretch", key=table_key,
                                 column_config={"add": st.column_config.CheckboxColumn(width="small"),
                                                "subfolders": st.column_config.CheckboxColumn(width="small"),
                                                "exists": st.column_config.CheckboxColumn(width="small", disabled=True)},
@@ -174,7 +175,7 @@ def bulk_add(cat: Catalogue) -> None:
             after_scan_with_status(cat, status)
             status.done(f"Added and scanned {done} folder(s)")
             st.session_state["last-folder-scan"] = f"Added and scanned {done} folder(s) in {status.took()}."
-            st.session_state.pop("bulk-table", None)
+            st.session_state.pop(table_key, None)
             st.rerun()
 
 
@@ -339,7 +340,8 @@ def roles_editor(cat: Catalogue, path: str, source: str) -> None:
                            for rel, v in sorted(stored.items())])
         if df.empty:
             df = pd.DataFrame(columns=["folder", "role", "status"])
-        edited = st.data_editor(df, hide_index=True, width="stretch", key=f"roles-ed-{source}", num_rows="dynamic",
+        edited = st.data_editor(df, hide_index=True, width="stretch", num_rows="dynamic",
+                                key=edit_key(f"roles-ed-{source}", df, ["folder", "role", "status"]),
                                 column_config={"role": st.column_config.SelectboxColumn(
                                     "role", options=[r for r in ROLES if r], help="; ".join(
                                         f"{k}: {v}" for k, v in ROLES.items() if k)),

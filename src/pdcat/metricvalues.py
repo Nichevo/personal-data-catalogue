@@ -18,7 +18,7 @@ import json
 import re
 from typing import Any
 
-from .store import Catalogue
+from .store import Catalogue, like_escape
 
 _REF = re.compile(r"(?:'([^']+)'|([A-Za-z_][\w ]*?))\s*(?:\.|\[)\s*([A-Za-z_][\w ]*)\]?")
 _WORD = re.compile(r"[A-Za-z_][\w]*")
@@ -82,8 +82,8 @@ def inputs(cat: Catalogue, metric: dict[str, Any]) -> list[dict[str, Any]]:
             if a and a["name"].lower().split(".")[-1] == table.lower().split(".")[-1]:
                 add(key, column)
         for r in cat.conn.execute("SELECT key FROM assets WHERE status = 'active' AND kind IN ('table', 'view', "
-                                  "'data_file', 'file_series') AND lower(name) LIKE ? LIMIT 3",
-                                  (f"%{table.lower()}",)):
+                                  "'data_file', 'file_series') AND lower(name) LIKE ? ESCAPE '\\' LIMIT 3",
+                                  (f"%{like_escape(table.lower())}",)):
             add(r["key"], column)
     bare = {w.lower() for w in _WORD.findall(re.sub(_REF, " ", formula))} - FUNCTIONS
     for key in sources:

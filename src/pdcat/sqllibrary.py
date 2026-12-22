@@ -136,35 +136,38 @@ def build_library(cat: Catalogue) -> int:
     new = 0
     began = time.monotonic()
     timeouts = 0
+    # Read first, write after: reading a big library takes minutes, and holding the catalogue's write lock that long
+    # would make every edit in the app wait.
+    read: list[tuple[str, str, str, str, str]] = []
+    for uid, ps in by_uid.items():
+        ps.sort(key=lambda p: (p["item"], p["location"]))
+        sql = max((p["sql"] for p in ps), key=len)
+        old = existing.get(uid)
+        analysis = json.loads(old["analysis"]) if old and old["analysis"] not in (None, "", "{}") else {}
+        if analysis.get("version") != VERSION or analysis.get("deferred"):  # read with the latest reading
+            exact = timeouts < MAX_TIMEOUTS and time.monotonic() - began < EXACT_BUDGET
+            analysis = analyse(sql, exact=exact)
+            if not exact and analysis.get("parser") == "regex":
+                analysis["deferred"] = True  # read exactly on a later build, when there's time
+            timeouts += bool(analysis.get("timed_out"))
+        hint = next((p["database"] for p in ps if p.get("database")), None) or \
+            next((hints[p["item"]] for p in ps if p["item"] in hints), None)
+        if not hint:  # an Access query's bare names are that file's own tables first
+            access = next((p for p in ps if p["location"].startswith("saved query")), None)
+            if access:
+                hint = f"{access['source']}/{PurePath(access['item']).stem}"
+        tables = _resolve_tables(cat, analysis, hint, index)
+        name = old["name"] if old and old["named_by"] == "you" else _auto_name(ps, tables, uid)
+        read.append((uid, name, sql, json.dumps(tables), json.dumps(analysis)))
     with cat.conn:
-        for uid, ps in by_uid.items():
-            ps.sort(key=lambda p: (p["item"], p["location"]))
-            sql = max((p["sql"] for p in ps), key=len)
-            old = existing.get(uid)
-            analysis = json.loads(old["analysis"]) if old and old["analysis"] not in (None, "", "{}") else {}
-            if analysis.get("version") != VERSION or analysis.get("deferred"):  # read with the latest reading
-                exact = timeouts < MAX_TIMEOUTS and time.monotonic() - began < EXACT_BUDGET
-                analysis = analyse(sql, exact=exact)
-                if not exact and analysis.get("parser") == "regex":
-                    analysis["deferred"] = True  # read exactly on a later build, when there's time
-                timeouts += bool(analysis.get("timed_out"))
-            hint = next((p["database"] for p in ps if p.get("database")), None) or \
-                next((hints[p["item"]] for p in ps if p["item"] in hints), None)
-            if not hint:  # an Access query's bare names are that file's own tables first
-                access = next((p for p in ps if p["location"].startswith("saved query")), None)
-                if access:
-                    hint = f"{access['source']}/{PurePath(access['item']).stem}"
-            tables = _resolve_tables(cat, analysis, hint, index)
-            name = old["name"] if old and old["named_by"] == "you" else _auto_name(ps, tables, uid)
-            if old:
-                cat.conn.execute("UPDATE sql_queries SET name = ?, sql = ?, tables = ?, analysis = ?, last_seen = ?, "
-                                 "status = 'active' WHERE uid = ?",
-                                 (name, sql, json.dumps(tables), json.dumps(analysis), ts, uid))
-            else:
-                new += 1
-                cat.conn.execute("INSERT INTO sql_queries (uid, name, named_by, sql, tables, analysis, first_seen, "
-                                 "last_seen, status) VALUES (?, ?, 'auto', ?, ?, ?, ?, ?, 'active')",
-                                 (uid, name, sql, json.dumps(tables), json.dumps(analysis), ts, ts))
+        for uid, name, sql, tables_text, analysis_text in read:
+            new += uid not in existing
+            cat.conn.execute(   # a name you give while this runs is kept too
+                "INSERT INTO sql_queries (uid, name, named_by, sql, tables, analysis, first_seen, last_seen, status) "
+                "VALUES (?, ?, 'auto', ?, ?, ?, ?, ?, 'active') ON CONFLICT(uid) DO UPDATE SET "
+                "name = CASE WHEN named_by = 'you' THEN name ELSE excluded.name END, sql = excluded.sql, "
+                "tables = excluded.tables, analysis = excluded.analysis, last_seen = excluded.last_seen, "
+                "status = 'active'", (uid, name, sql, tables_text, analysis_text, ts, ts))
         cat.conn.execute("DELETE FROM sql_query_places")
         cat.conn.executemany(
             "INSERT OR IGNORE INTO sql_query_places (query_uid, item, location, name_hint, source) VALUES (?, ?, ?, ?, ?)",

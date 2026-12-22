@@ -4,6 +4,7 @@ import copy
 import io
 import json
 import zipfile
+from datetime import date, timedelta
 
 import pytest
 from conftest import FAKE_DB, SRC
@@ -13,6 +14,7 @@ from pdcat.scan_sqlserver import ingest
 from pdcat.store import Catalogue, now
 
 DB = "sql://warehouse/forecastdb/dbo."
+NEWEST = (date.today() - timedelta(days=30)).isoformat()   # recent, whenever the tests run
 POL, GR, VEN, SOH = DB + "purchaseorderlines", DB + "goodsreceipts", DB + "vendors", DB + "stockonhanddaily"
 
 TABLES = {
@@ -55,9 +57,9 @@ def _profile(cat: Catalogue, key: str, column: str, rows: int, distinct: int, lo
 def sc(catalogue: Catalogue) -> Catalogue:
     with catalogue.scan(SRC.name):
         ingest(catalogue, SRC, "ForecastDB", _db())
-    _profile(catalogue, GR, "ReceiptDate", 2_300_000, 1500, "2022-10-03", "2026-11-01")
-    _profile(catalogue, POL, "OrderDate", 1_800_000, 1600, "2022-08-01", "2026-11-02")
-    _profile(catalogue, SOH, "SnapshotDate", 27_000_000, 700, "2024-12-01", "2026-11-02")
+    _profile(catalogue, GR, "ReceiptDate", 2_300_000, 1500, "2022-10-03", NEWEST)
+    _profile(catalogue, POL, "OrderDate", 1_800_000, 1600, "2022-08-01", NEWEST)
+    _profile(catalogue, SOH, "SnapshotDate", 27_000_000, 700, "2024-12-01", NEWEST)
     _profile(catalogue, VEN, "LIFNR", 6_200, 6_200, "V0001", "V9999")
     # a Power BI report that reads the receipts table, with a measure about late receipts
     with catalogue.conn:
@@ -276,7 +278,7 @@ def test_baseline_pair_and_leakage(sc):
 
 
 def test_target_quality_flags_blanks(sc):
-    _profile(sc, GR, "ReceiptDate", 1000, 300, "2022-10-03", "2026-11-01", nulls=200)
+    _profile(sc, GR, "ReceiptDate", 1000, 300, "2022-10-03", NEWEST, nulls=200)
     mlopps.refresh(sc)
     q = mlopps.evaluate(sc, _lead(sc)["uid"])["quality"]
     assert any(x["level"] == "warn" and "blank" in x["text"] for x in q)

@@ -13,10 +13,10 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from .store import Catalogue, now
+from .store import Catalogue, now, value_text
 
 FILE_KINDS = ("data_file", "report", "workbook", "access_db", "document", "script", "notebook", "sql_script")
 KEEP_FULL_DAYS = 90       # readings younger than this are all kept (Settings: history_full_days)
@@ -29,7 +29,7 @@ def record_scan(cat: Catalogue, source: str, at: str | None = None) -> dict[str,
     """Save this scan's growth readings for one source. Returns how many of each were written."""
     at = at or now()
     rows = _row_count_readings(cat, source, at)
-    counts = _source_counts(cat, source)
+    counts = {**_gone_counts(cat, source), **_source_counts(cat, source)}
     with cat.conn:
         cat.conn.executemany("INSERT OR REPLACE INTO row_counts (asset_key, at, rows) VALUES (?, ?, ?)", rows)
         cat.conn.executemany("INSERT OR REPLACE INTO scan_counts (at, source, what, n, bytes) VALUES (?, ?, ?, ?, ?)",
@@ -53,6 +53,21 @@ def _row_count_readings(cat: Catalogue, source: str, at: str) -> list[tuple[str,
         if isinstance(n, (int, float)) and n >= 0 and last.get(r["key"]) != int(n):
             out.append((r["key"], at, int(n)))
     return out
+
+
+def _gone_counts(cat: Catalogue, source: str) -> dict[str, tuple[int, int | None]]:
+    """A zero reading for each kind and folder the last readings of this source had, so one that is empty or gone
+    now stops being counted (the graphs carry a source's last reading forward)."""
+    return {r["what"]: (0, None) for r in cat.conn.execute(
+        "SELECT what, n, MAX(at) FROM scan_counts WHERE source = ? GROUP BY what", (source,)) if r["n"]}
+
+
+def record_removed(cat: Catalogue, source: str) -> None:
+    """A source taken out of the catalogue: zero readings, so the graphs show it leaving. Called inside
+    remove_folder's transaction."""
+    at = now()
+    cat.conn.executemany("INSERT OR REPLACE INTO scan_counts (at, source, what, n, bytes) VALUES (?, ?, ?, 0, NULL)",
+                         [(at, source, what) for what in _gone_counts(cat, source)])
 
 
 def _source_counts(cat: Catalogue, source: str) -> dict[str, tuple[int, int | None]]:
@@ -102,7 +117,8 @@ def keep_profile_history(cat: Catalogue, asset_key: str, columns: list[dict[str,
                                           r["max_value"], r["mean_value"])
     if not last:   # profiled before 2.9: keep that profile as the first copy, so nothing done so far is lost
         for r in cat.conn.execute("SELECT * FROM profiles WHERE asset_key = ?", (asset_key,)):
-            row = (r["row_count"], r["null_count"], r["distinct_count"], r["min_value"], r["max_value"], r["mean_value"])
+            row = (r["row_count"], r["null_count"], r["distinct_count"], _short(r["min_value"]), _short(r["max_value"]),
+                   r["mean_value"])
             cat.conn.execute("INSERT OR IGNORE INTO profile_history (asset_key, column_name, at, row_count, null_count, "
                              "distinct_count, min_value, max_value, mean_value) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                              (asset_key, r["column_name"], r["profiled_at"], *row))
@@ -110,7 +126,7 @@ def keep_profile_history(cat: Catalogue, asset_key: str, columns: list[dict[str,
     rows = []
     for c in columns:
         mean = c.get("mean")
-        now_row = (c.get("rows"), c.get("nulls"), c.get("distinct"), _text(c.get("min")), _text(c.get("max")),
+        now_row = (c.get("rows"), c.get("nulls"), c.get("distinct"), _short(c.get("min")), _short(c.get("max")),
                    float(mean) if isinstance(mean, (int, float)) else None)
         if last.get(str(c["name"]).lower()) != now_row:
             rows.append((asset_key, c["name"], at, *now_row))
@@ -119,10 +135,9 @@ def keep_profile_history(cat: Catalogue, asset_key: str, columns: list[dict[str,
     return len(rows)
 
 
-def _text(v: Any) -> str | None:
-    if v is None:
-        return None
-    return str(v)[:200]
+def _short(v: Any) -> str | None:
+    text = value_text(v)
+    return None if text is None else text[:200]
 
 
 def profile_history(cat: Catalogue, key: str, column: str | None = None) -> list[dict[str, Any]]:
@@ -153,7 +168,9 @@ def profile_drift(cat: Catalogue, since: str | None = None, keys: set[str] | Non
             change = (r["distinct_count"] - p["distinct_count"]) / p["distinct_count"]
             if abs(change) >= distinct_share:
                 notes.append(f"distinct values {p['distinct_count']:,} → {r['distinct_count']:,}")
-        if _is_date(p["max_value"]) and p["max_value"] == r["max_value"] and p["row_count"] != r["row_count"]:
+        # A last date after the profile (9999-12-31 for "still valid") never moves, so it says nothing.
+        if _is_date(p["max_value"]) and p["max_value"] == r["max_value"] and p["row_count"] != r["row_count"] \
+                and r["max_value"][:10] <= r["at"][:10]:
             notes.append(f"latest date stayed at {p['max_value'][:10]} although rows changed")
         if notes:
             out.append({"asset_key": r["asset_key"], "column": r["column_name"], "at": r["at"],
@@ -303,7 +320,7 @@ def folder_series(cat: Catalogue, source: str | None = None, depth: int | None =
 def folder_table(cat: Catalogue, days: int = 30, depth: int | None = 1, source: str | None = None
                  ) -> list[dict[str, Any]]:
     """Each folder now: files, files added over the last `days`, per week, and size."""
-    since = (datetime.now().astimezone() - timedelta(days=days)).isoformat()
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
     by: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for r in folder_series(cat, source, depth):
         by[(r["source"], r["folder"])].append(r)
@@ -315,6 +332,8 @@ def folder_table(cat: Catalogue, days: int = 30, depth: int | None = 1, source: 
         span_days = max(1.0, (_parse(latest["at"]) - _parse(start["at"])).total_seconds() / 86400) \
             if start is not latest else None
         added = latest["files"] - start["files"]
+        if not latest["files"] and not added:
+            continue  # gone before this window
         out.append({"source": src, "folder": folder, "files": latest["files"], "added": added,
                     "per_week": round(added / span_days * 7) if span_days else None, "bytes": latest["bytes"],
                     "last_scan": latest["at"]})
@@ -324,17 +343,14 @@ def folder_table(cat: Catalogue, days: int = 30, depth: int | None = 1, source: 
 def catalogue_series(cat: Catalogue, since: str | None = None) -> list[dict[str, Any]]:
     """[{"day", "kind", "items"}] for the whole catalogue (every source), plus kind "described": the latest count of
     each source on each day, summed."""
-    latest: dict[tuple[str, str, str], int] = {}
+    by_day: dict[str, dict[tuple[str, str], int]] = defaultdict(dict)
     for r in cat.conn.execute("SELECT at, source, what, n FROM scan_counts WHERE what LIKE 'kind:%' OR "
                               "what = 'described' ORDER BY at"):
-        latest[(r["at"][:10], r["source"], r["what"])] = r["n"]
-    days = sorted({d for d, _, _ in latest})
+        by_day[r["at"][:10]][(r["source"], r["what"])] = r["n"]
     carry: dict[tuple[str, str], int] = {}
     out = []
-    for day in days:
-        for (d, src, what), n in latest.items():
-            if d == day:
-                carry[(src, what)] = n
+    for day in sorted(by_day):
+        carry.update(by_day[day])
         totals: dict[str, int] = defaultdict(int)
         for (src, what), n in carry.items():
             totals[what.removeprefix("kind:")] += n

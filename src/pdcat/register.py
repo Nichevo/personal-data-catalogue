@@ -284,7 +284,7 @@ def rows_by_report(cat: Catalogue) -> dict[str, dict[str, Any]]:
 
 def for_report(cat: Catalogue, report_key: str) -> dict[str, Any] | None:
     r = cat.conn.execute("SELECT key FROM assets WHERE kind = 'report_ref' AND status = 'active' AND "
-                         "attrs LIKE ? LIMIT 1", (f'%"report": "{report_key}"%',)).fetchone()
+                         "json_extract(attrs, '$.report') = ? LIMIT 1", (report_key,)).fetchone()
     return entry(cat, r["key"]) if r else None
 
 

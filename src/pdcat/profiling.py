@@ -354,6 +354,10 @@ def sql_aggregates(schema: str, table: str, columns: list[tuple[int, dict[str, A
         is_max = "(max)" in (c.get("data_type") or "").lower()
         if base in _NO_RANGE_TYPES or is_max:
             parts += [f"NULL AS [d{i}]", f"NULL AS [lo{i}]", f"NULL AS [hi{i}]"]
+        elif base in ("datetime", "smalldatetime"):
+            # Without a style SQL Server writes these as "Nov  1 2026 12:00AM"; style 120 is 2026-11-01 00:00:00.
+            parts += [f"COUNT_BIG(DISTINCT {col}) AS [d{i}]", f"CONVERT(nvarchar(200), MIN({col}), 120) AS [lo{i}]",
+                      f"CONVERT(nvarchar(200), MAX({col}), 120) AS [hi{i}]"]
         else:
             parts += [f"COUNT_BIG(DISTINCT {col}) AS [d{i}]",
                       f"CAST(MIN({col}) AS nvarchar(200)) AS [lo{i}]", f"CAST(MAX({col}) AS nvarchar(200)) AS [hi{i}]"]

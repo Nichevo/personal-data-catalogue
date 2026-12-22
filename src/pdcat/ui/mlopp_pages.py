@@ -12,7 +12,7 @@ from pdcat import mlopps as M
 from pdcat import mlrecipes as R
 from pdcat.store import Catalogue
 
-from .common import cached, go, lazy_download, page_title
+from .common import cached, edit_key, go, lazy_download, page_title
 
 STATE_ICON = {"ready": "🟦", "partial": "🟧", "missing": "⬜"}
 BAND_ICON = {"live": "🟢", "ready": "🔵", "partial": "🟠", "notyet": "⚪"}
@@ -354,7 +354,7 @@ def _tables(cat: Catalogue, uid: str, e: dict[str, Any]) -> None:
         df = pd.DataFrame([{"key": t["key"], "table": t["name"], "rows": t["rows"], "history": t["history"],
                             "type": t["type"], "profile": t.get("profile", ""), "role": t["role"] or "feature",
                             "state": t["state"], "why": t["why"]} for t in e["tables"]])
-        edited = st.data_editor(df, hide_index=True, width="stretch", key=f"mlo-tables-{uid}",
+        edited = st.data_editor(df, hide_index=True, width="stretch", key=edit_key(f"mlo-tables-{uid}", df, ["key", "role", "state"]),
                                 disabled=["key", "table", "rows", "history", "type", "profile", "why"],
                                 column_config={"key": None,
                                                "rows": st.column_config.NumberColumn(format="localized"),
@@ -370,7 +370,7 @@ def _tables(cat: Catalogue, uid: str, e: dict[str, Any]) -> None:
             df = pd.DataFrame([{"item": c["item"], "column": c["column"], "role": c["role"] or "feature",
                                 "state": c["state"], "blank %": c.get("blank"), "distinct": c.get("distinct"),
                                 "check": c.get("check", ""), "why": c["why"]} for c in e["columns"]])
-            edited = st.data_editor(df, hide_index=True, width="stretch", key=f"mlo-cols-{uid}",
+            edited = st.data_editor(df, hide_index=True, width="stretch", key=edit_key(f"mlo-cols-{uid}", df, ["item", "role", "state"]),
                                     disabled=["item", "column", "blank %", "distinct", "check", "why"],
                                     column_config={"item": None,
                                                    "distinct": st.column_config.NumberColumn(format="localized"),
@@ -487,7 +487,7 @@ def _target_measure(cat: Catalogue, uid: str, e: dict[str, Any]) -> None:
                             "reads": ", ".join(m["tables"]), "same tables as target": ", ".join(m["shared"]),
                             "complexity": m["level"], "shown on a page": m["shown"],
                             "note": m["relation"]} for m in others])
-        edited = st.data_editor(df, hide_index=True, width="stretch", key=f"mlo-other-m-{uid}",
+        edited = st.data_editor(df, hide_index=True, width="stretch", key=edit_key(f"mlo-other-m-{uid}", df, ["key", "feature"]),
                                 disabled=[c for c in df.columns if c != "feature"], column_config={"key": None})
         changed = False
         for (_, old), (_, new) in zip(df.iterrows(), edited.iterrows(), strict=False):
@@ -567,7 +567,7 @@ def _to_profile(cat: Catalogue) -> None:
     df = pd.DataFrame([{"key": r["key"], "queue": True, "table": r["name"], "rows": r["rows"],
                         "profile": Q.STATE_LABELS.get(r["state"], r["state"]), "target table": r["role"] == "target",
                         "needed by": r["needed_by"], "opportunities": ", ".join(r["opportunities"])} for r in rows])
-    edited = st.data_editor(df, hide_index=True, width="stretch", key="mlo-to-profile",
+    edited = st.data_editor(df, hide_index=True, width="stretch", key=edit_key("mlo-to-profile", df, ["key"]),
                             disabled=["key", "table", "rows", "profile", "target table", "needed by", "opportunities"],
                             column_config={"key": None, "rows": st.column_config.NumberColumn(format="localized"),
                                            "queue": st.column_config.CheckboxColumn("queue", default=True)})

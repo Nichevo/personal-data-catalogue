@@ -28,7 +28,7 @@ import json
 import re
 from typing import Any
 
-from .store import Catalogue, now
+from .store import Catalogue, in_parts, now
 
 FORMAT = "pdcat-share"
 VERSION = 1
@@ -104,13 +104,15 @@ def make_share(cat: Catalogue, *, scans: list[str] | None = None, author: str | 
         assets = [dict(r) for r in cat.conn.execute("SELECT key, kind, name, source, parent, description, attrs, "
                                                     "first_seen, last_seen FROM assets WHERE source = ? AND status = "
                                                     "'active'", (source,))]
-        keys = [a["key"] for a in assets]
-        marks = ",".join("?" * len(keys)) or "''"
-        columns = [dict(r) for r in cat.conn.execute(f"SELECT * FROM columns WHERE asset_key IN ({marks})", keys)]
+        columns, stored = [], []
+        for keys in in_parts(a["key"] for a in assets):
+            marks = ",".join("?" * len(keys))
+            columns += [dict(r) for r in cat.conn.execute(f"SELECT * FROM columns WHERE asset_key IN ({marks})", keys)]
+            stored += cat.conn.execute(f"SELECT * FROM profiles WHERE asset_key IN ({marks})", keys).fetchall()
         links = [dict(r) for r in cat.conn.execute("SELECT src_key, relation, dst_ref, dst_key, source, hint, evidence, "
                                                    "how FROM links WHERE source = ?", (source,))]
         profiles = []
-        for r in cat.conn.execute(f"SELECT * FROM profiles WHERE asset_key IN ({marks})", keys):
+        for r in stored:
             p = dict(r)
             if is_sensitive(hidden, p["asset_key"], p["column_name"]):
                 p.update({"min_value": None, "max_value": None, "mean_value": None, "top_values": "[]",

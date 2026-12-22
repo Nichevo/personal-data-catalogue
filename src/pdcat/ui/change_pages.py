@@ -2,6 +2,7 @@
 Also the Profiling list (Add › Sources) and Settings › Database size."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -13,6 +14,7 @@ from pdcat import timebuckets as tb
 from pdcat.store import Catalogue
 
 from .common import go, go_page, icon, page_title, selected_rows, selection_key, size_label
+from .picklabels import distinct_labels
 
 WINDOWS = {7: "7 days", 30: "30 days", 90: "90 days", 365: "a year", 3650: "all time"}
 FILTER_KEYS = ("categories", "sources", "kinds", "project", "tag", "group", "gold", "followed", "text", "hide_noise")
@@ -44,12 +46,7 @@ def _filters(cat: Catalogue) -> tuple[int, dict[str, Any], list[str]]:
     with st.container(border=True):
         c1, c2, c3 = st.columns([1.2, 2.5, 1.2])
         if views:
-            picked = c1.selectbox("Saved view", ["(none)", *views], key="chg-view")
-            if picked != "(none)" and st.session_state.get("_chg_loaded") != picked:
-                for k, v in views[picked].items():
-                    st.session_state[f"chg-{k}"] = v
-                st.session_state["_chg_loaded"] = picked
-                st.rerun()
+            c1.selectbox("Saved view", ["(none)", *views], key="chg-view", on_change=_load_view, args=(views,))
         _default("chg-days", 30)
         _default("chg-categories", [k for k in ch.CATEGORIES if k != "rows"])
         _default("chg-hide_noise", True)
@@ -57,20 +54,20 @@ def _filters(cat: Catalogue) -> tuple[int, dict[str, Any], list[str]]:
         cats = c2.multiselect("What", list(ch.CATEGORIES), format_func=ch.CATEGORIES.get, key="chg-categories")
         text = c3.text_input("Contains", key="chg-text", placeholder="name or detail")
         c4, c5, c6, c7 = st.columns(4)
-        sources = c4.multiselect("Where", cat.sources(), key="chg-sources")
-        kinds = c5.multiselect("Kind of item", [k for k in cat.kinds()], key="chg-kinds")
+        sources = c4.multiselect("Where", _offered("chg-sources", cat.sources()), key="chg-sources")
+        kinds = c5.multiselect("Kind of item", _offered("chg-kinds", cat.kinds()), key="chg-kinds")
         projects = {r[0]: r[1] for r in cat.conn.execute("SELECT uid, name FROM bprojects ORDER BY name")}
-        project = c6.selectbox("Business project", ["", *projects], format_func=lambda u: projects.get(u, "(any)"),
+        project = c6.selectbox("Business project", _offered("chg-project", ["", *projects]), format_func=lambda u: projects.get(u, "(any)"),
                                key="chg-project")
         tag_list = ch.tags(cat)
-        tag = c7.selectbox("Tag", ["", *tag_list], format_func=lambda t: t or "(any)", key="chg-tag")
+        tag = c7.selectbox("Tag", _offered("chg-tag", ["", *tag_list]), format_func=lambda t: t or "(any)", key="chg-tag")
         c8, c9, c10, c11 = st.columns(4)
         groups = {r[0]: r[1] for r in cat.conn.execute(
             "SELECT g.uid, g.name FROM item_groups g WHERE g.type = 'versions' AND EXISTS (SELECT 1 FROM group_members "
             "m JOIN assets a ON a.key = m.asset_key WHERE m.group_uid = g.uid AND a.kind IN ('report', 'workbook')) "
             "ORDER BY g.name")}
-        group_uid = c8.selectbox("Report group", ["", *groups], format_func=lambda u: groups.get(u, "(any)"),
-                                 key="chg-group")
+        group_uid = c8.selectbox("Report group", _offered("chg-group", ["", *groups]),
+                                 format_func=lambda u: groups.get(u, "(any)"), key="chg-group")
         gold = c9.toggle("Gold standards only", key="chg-gold")
         followed = c10.toggle("Followed items only", key="chg-followed", help="Items pinned with 📌 Follow up")
         noise = c11.toggle("Hide noise", key="chg-hide_noise",
@@ -100,6 +97,26 @@ def _filters(cat: Catalogue) -> tuple[int, dict[str, Any], list[str]]:
          "gold": gold, "followed": followed, "text": text, "hide_noise": noise}
     by = [b for b in (by1, by2 if by1 else "") if b]
     return days, f, by
+
+
+def _load_view(views: dict[str, dict[str, Any]]) -> None:
+    """Put a saved view's filters in their boxes. Runs when a view is picked, so it can be picked again later."""
+    for k, v in views.get(st.session_state.get("chg-view"), {}).items():
+        st.session_state[f"chg-{k}"] = v
+
+
+def _offered(key: str, options: Iterable[str]) -> list[str]:
+    """The options, after dropping what a saved view (or an earlier visit) picked that is no longer one of them: a
+    source, project or report group that has gone."""
+    options = list(options)
+    value = st.session_state.get(key)
+    if isinstance(value, list):
+        kept = [v for v in value if v in options]
+        if kept != value:
+            st.session_state[key] = kept
+    elif value is not None and value not in options:
+        del st.session_state[key]
+    return options
 
 
 def _default(key: str, value: Any) -> None:
@@ -270,6 +287,8 @@ def _table_growth(cat: Catalogue, since: str) -> None:
         st.info("No row counts over time yet. They are kept from 2.9 on, after each scan (and from your change "
                 "history for earlier scans).")
         return
+    line = distinct_labels(list(names), names.get)   # dbo.Stock on two servers is two lines on the graph, not one
+    names = {k: line(k) for k in names}
     default = [m["key"] for m in (up[:3] + down[:2])] or list(names)[:5]
     keys = st.multiselect("Tables and files", list(names), default=default, format_func=lambda k: names.get(k, k),
                           key="chg-growth-keys")
@@ -692,6 +711,7 @@ def profiling_page(cat: Catalogue) -> None:
 
 def _profiling_timing(cat: Catalogue, profilerules) -> None:
     """When weekly rules come round, and whether a rule counts as your approval."""
+    from pdcat.pacing import scheduled_limit
     day = profilerules.weekly_day(cat)
     approves = profilerules.rule_approves(cat)
     label = (f"Weekly on {profilerules.DAYS[day]}" if day is not None else "Weekly every 7 days") \
@@ -709,8 +729,16 @@ def _profiling_timing(cat: Catalogue, profilerules) -> None:
                          help="So the scheduled scan (Settings › Scan on a schedule), which runs `pdcat scan` then "
                               "`pdcat profile --queue`, profiles them without you approving each week. Tables you "
                               "queue by hand still wait for you.")
-        st.caption("A run profiles at most the 'Most tables profiled per run' in Settings (default 25). If more "
-                   "tables come due on the same day, the rest stay approved and go in the next run.")
+        limit = scheduled_limit(cat)
+        weekly = sum(1 for r in profilerules.rules(cat).values() if r == "weekly")
+        st.caption(f"A scheduled run profiles at most {limit:,} tables (Settings › SQL Server: pace and limits). If "
+                   "more come due, those waiting longest go first and the rest stay approved for the next run.")
+        if ok and weekly > limit:
+            st.warning(f"{weekly:,} tables have a weekly rule, but a scheduled run stops after {limit:,}. With one run "
+                       "a week, the others fall further behind each time.")
+            if st.button(f"Let a scheduled run profile all {weekly:,}", key="prof-limit-all"):
+                cat.set_setting("sql_max_tables_scheduled", weekly)
+                st.rerun()
         if pick != day or ok != approves:
             cat.set_setting(profilerules.WEEKLY_DAY, pick)
             cat.set_setting(profilerules.RULE_APPROVES, ok)

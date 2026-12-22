@@ -514,14 +514,47 @@ def compare_reports(gold: dict[str, Any], other: dict[str, Any]) -> dict[str, An
 _WHERE = re.compile(r"\bwhere\b(.*?)(?=\bgroup\s+by\b|\border\s+by\b|\bhaving\b|\bunion\b|\bwhere\b|$)", re.I | re.S)
 
 
+_AND = re.compile(r"'(?:[^']|'')*'|\[[^\]]*\]|\"[^\"]*\"|\b(?:between|and)\b", re.I)
+
+
+def _conditions(where: str) -> list[str]:
+    """A WHERE clause cut at its ANDs, but not at the one in BETWEEN x AND y or one inside quotes."""
+    out, start, between = [], 0, 0
+    for m in _AND.finditer(where):
+        word = m.group(0).lower()
+        if word == "between":
+            between += 1
+        elif word == "and":
+            if between:
+                between -= 1
+                continue
+            out.append(where[start:m.start()])
+            start = m.end()
+    return [*out, where[start:]]
+
+
+def _closes(text: str) -> int:
+    """Where the bracket that opens `text` closes (-1 when it doesn't)."""
+    depth = 0
+    for i, ch in enumerate(text):
+        depth += (ch == "(") - (ch == ")")
+        if not depth:
+            return i
+    return -1
+
+
 def filters(sql: str) -> list[str]:
     """The conditions in a query's WHERE clauses, tidied: ["s.plant = '1000'", "s.qty > 0"]. A simple reading:
     good enough to say which filters one query has and another hasn't."""
     from .sqllibrary import normalise_sql
     out = []
     for m in _WHERE.finditer(normalise_sql(sql)):
-        for part in re.split(r"\band\b", m.group(1)):
-            p = part.strip().strip("()").strip()
+        for part in _conditions(m.group(1)):
+            p = part.strip()
+            while p.startswith("(") and p.endswith(")") and _closes(p) == len(p) - 1:
+                p = p[1:-1].strip()
+            if p.count("(") != p.count(")"):   # the bracket of a subquery this WHERE is in
+                p = p.strip("()").strip()
             p = re.sub(r"\s*([=<>!]+)\s*", r" \1 ", p)
             p = re.sub(r"\s+", " ", p)
             if p and p not in out:

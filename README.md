@@ -172,6 +172,50 @@ one at a time, and every query is logged:
 - **Get started page** and an optional **no-install Windows build** for colleagues who
   don't use Python.
 
+## New in version 2.34
+
+**A full review of everything added since 2.8.3: 28 bugs fixed, no new pages.**
+
+The ones most worth knowing about:
+
+- **Editable tables put an edit on the wrong row.** On an ML opportunity's page, changing one table's role or state
+  could change other tables too once the list was sorted again. *Edit many items* had the same fault when a filter
+  shortened the list after a save, as did folder roles and suggested descriptions. If you used these pages, look
+  over the roles and purposes you set.
+- **Drop-downs with same-named items** (two *Stock.pbix* in different folders, *dbo.Stock* on two servers) could pick
+  the other one. Repeated names now show where each item is.
+- **Dates from SQL Server `datetime` columns** were kept as text such as *Nov  1 2026 12:00AM*, which date checks
+  couldn't read: freshness and ML history missed them, and *To review* listed them as having future dates. New
+  profiles ask for a form that sorts, and the ones you have are rewritten once when 2.34 first opens.
+- **Weekly profiling with more tables than one run takes:** the same first tables by name were done every week and the
+  rest never. The ones waiting longest now go first, and a scheduled run has its own limit (*Settings › SQL Server:
+  pace and limits*, or *When rules run* on the Profiling page, which warns when the limit is too low for your weekly
+  tables and sets it with one click).
+- **Sensitive columns:** marking a column sensitive now also deletes its smallest and largest values from the profile
+  history, and the keys a change tracker noted. Columns marked before are cleaned up once when 2.34 first opens.
+
+Also fixed:
+
+- **Change trackers:** a SQL tracker without a date, table or label column failed on SQL Server (it can't group by a
+  constant); 03/11/2026 could be read day first in one part of a file and month first in another; one date in the
+  future (9999-12-31) stopped later changes being read.
+- **Change tracking:** a saved view loads again after *(none)*, and drops sources and groups that have gone; column
+  names with spaces are shown whole; git commits sort by their real time; folders and sources that have gone stop
+  being counted in the growth graphs; two same-named tables are two lines on the growth graph; a "valid to" date such
+  as 9999-12-31 is no longer reported as one that stopped moving.
+- **ML opportunities:** the share of stand-in blanks and of the rarest outcome is worked out over the rows the common
+  values came from (it was far too small for big tables); a split after a deletion gets a letter of its own; the data
+  scientist pack shows 0 blanks as 0.
+- **Names with an underscore:** notes, keys and knowledge links of *STOCK_A* no longer include *STOCKXA*'s.
+- **Links:** SQL with the schema filled in by code (`{schema}.Sales`) finds its table when only one fits.
+- **Gold standards:** `BETWEEN x AND y` counts as one filter, not two.
+- **Report register:** the row of a report with letters such as ü or é in its name is found.
+- **Big catalogues:** lists of more than 32,766 items no longer stop a scan, the growth graph is drawn faster, and you
+  can save notes while the SQL library is being read after a scan.
+- Removing a source also takes its tables out of the profiling queue.
+
+No new libraries, and nothing new runs a query by itself.
+
 ## New in version 2.33
 
 **Weekly profiling can run on a set day, and the scheduled scan can profile those tables for you.**

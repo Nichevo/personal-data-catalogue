@@ -110,7 +110,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
 def cmd_profile(args: argparse.Namespace) -> int:
     """Profile SQL tables at the controlled pace: the ones named, every table your code uses (--used),
     or whatever is approved in the app's queue (--queue). --plan prints the queries without connecting."""
-    from .pacing import plan_profile, queue, request_profiles, set_queue_state, used_tables
+    from .pacing import plan_profile, queue, request_profiles, scheduled_limit, set_queue_state, used_tables
     from .scan_sqlserver import run_queue
 
     cfg = load_config(find_config(args.config))
@@ -152,7 +152,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
             else:
                 print("The queue is empty. Add tables on the app's Profiling page, or name them here.")
             return 0
-        result = run_queue(cat, cfg.sqlserver, max_tables=args.max)
+        result = run_queue(cat, cfg.sqlserver, max_tables=args.max or (None if keys else scheduled_limit(cat)))
     print(f"Profiled {result['done']} table(s), {result['failed']} failed, {result['left']} still waiting.")
     if result["skipped"]:
         print(f"{result['skipped']} table(s) were skipped because their SQL Server source isn't in your config.")
@@ -329,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--source", action="append", metavar="NAME", help="only this SQL Server source (repeatable)")
     pr.add_argument("--queue", action="store_true", help="run the tables approved in the app's queue")
     pr.add_argument("--max", type=int, metavar="N",
-                    help="profile up to N tables in this run (default: 'Most tables profiled per run' in Settings)")
+                    help="profile up to N tables in this run (default: the limit in Settings, SQL Server: pace and limits)")
     pr.add_argument("--approve", action="store_true",
                     help="with --queue: approve the tables still waiting in the queue, then run them")
     pr.add_argument("--plan", action="store_true", help="print the queries that would run, without connecting")

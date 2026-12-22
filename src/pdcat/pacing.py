@@ -34,6 +34,7 @@ DEFAULTS: dict[str, Any] = {
     "sql_sample_rows": 100_000,
     "sql_top_values_rows": 10_000,
     "sql_max_tables_per_run": 25,
+    "sql_max_tables_scheduled": 0,
     "sql_quiet_hours": "",
     "sql_stop_on_timeout": True,
     "sql_scan_definitions": True,
@@ -46,6 +47,7 @@ LABELS = {
     "sql_sample_rows": "Sample size for big tables (rows)",
     "sql_top_values_rows": "Rows read for common values",
     "sql_max_tables_per_run": "Most tables profiled per run",
+    "sql_max_tables_scheduled": "Most tables a scheduled run profiles (0 = same as per run)",
     "sql_quiet_hours": "Quiet hours (no queries), e.g. 07:00-09:30, 16:00-17:00",
     "sql_stop_on_timeout": "Stop the run on the first time-out",
     "sql_scan_definitions": "Read view and procedure definitions when scanning",
@@ -59,6 +61,12 @@ class PacingStopped(RuntimeError):
 
 def settings(cat: Catalogue) -> dict[str, Any]:
     return {k: cat.setting(k, v) for k, v in DEFAULTS.items()}
+
+
+def scheduled_limit(cat: Catalogue) -> int:
+    """How many tables `pdcat profile --queue` (what the scheduled scan runs) may profile in one go."""
+    s = settings(cat)
+    return int(s["sql_max_tables_scheduled"] or 0) or int(s["sql_max_tables_per_run"])
 
 
 def in_quiet_hours(spec: str, at: datetime | None = None) -> bool:

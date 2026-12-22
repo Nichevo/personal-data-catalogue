@@ -207,3 +207,24 @@ Two other habits paid off:
 
 **For other projects:** when adding history, write down how big it gets per year and how it is thinned in
 the same change, and give the user a way to see and reclaim the space.
+
+## 13. A row number is not an identity (2.34)
+
+The full review after 2.33 found one mistake in several forms: something chosen or typed was remembered by its
+position or its text instead of by what it was.
+
+- An editable grid keeps edits by row number. Save an edit, sort the rows again, and the edit lands on whatever row
+  has that number now. Give the grid a key made from its rows and their saved values (`edit_key`), so a changed table
+  starts clean.
+- A drop-down works out the pick from the text of the line. Two items that read the same are one item to it.
+  `ui/picklabels.py` gives repeated lines their own text in every drop-down at once, which also covers the ones
+  written next.
+- `LIKE 'STOCK_A#%'` also matches STOCKXA. Escape it, or use a range.
+
+Tests that only render pages missed all three, because nothing was picked, edited or saved twice.
+
+**For other projects:** for every place a person picks or edits, test with two things of the same name, and make the
+same edit twice with the list in a different order.
+
+**Dates in tests:** a test with a fixed "recent" date passes until that date is old. Work it out from today. Running
+the whole suite once with the clock set 300 days ahead (libfaketime) finds the others in a minute.

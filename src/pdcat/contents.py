@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .store import Catalogue
+from .store import Catalogue, in_parts
 
 TYPE_NAMES = {"data_file": "data file", "file_series": "dated series", "group": "script output",
               "script": "script", "notebook": "notebook", "sql_script": "SQL file", "report": "Power BI report",
@@ -15,9 +15,8 @@ TYPE_NAMES = {"data_file": "data file", "file_series": "dated series", "group": 
 
 def contents_rows(cat: Catalogue, parent: str, children: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One row per thing in the folder: {"key", "name", "subfolder", "type", "detail", "rows", "changed", "made by"}."""
-    keys = [c["key"] for c in children]
     outputs: dict[str, dict[str, Any]] = {}
-    if keys:
+    for keys in in_parts(c["key"] for c in children):
         marks = ",".join("?" * len(keys))
         for r in cat.conn.execute(
                 f"SELECT m.asset_key, g.uid, g.name, g.attrs FROM group_members m JOIN item_groups g ON g.uid = m.group_uid "

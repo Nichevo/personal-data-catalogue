@@ -8,7 +8,7 @@ import streamlit as st
 from pdcat import coverage, curation
 from pdcat.store import Catalogue
 
-from .common import asset_button, go, kind_label, page_title
+from .common import asset_button, edit_key, go, kind_label, page_title
 
 EDIT_KINDS = ("table", "view", "data_file", "file_series", "script", "notebook", "sql_script", "procedure", "report",
               "workbook", "model")
@@ -35,7 +35,7 @@ def describe_columns_page(cat: Catalogue) -> None:
                             "type": p["data_type"] or "", "current description": p["description"]} for p in places])
         edited = st.data_editor(df, hide_index=True, width="stretch", disabled=["item", "kind", "type",
                                                                                 "current description"],
-                                key=f"describe-grid-{pick}")
+                                key=edit_key(f"describe-grid-{pick}", df, ["item", "apply"]))
         overwrite = st.checkbox("Also replace descriptions already written for the ticked rows")
         if st.form_submit_button("Apply", type="primary") and text.strip():
             keys = [places[i]["asset_key"] for i, row in edited.iterrows() if row["apply"]]
@@ -73,7 +73,8 @@ def bulk_edit_page(cat: Catalogue) -> None:
     df = pd.DataFrame([{"key": r["key"], "item": r["name"], "kind": kind_label(r["kind"]),
                         **{f: info.get(r["key"], {}).get(f) or "" for f in fields}} for r in rows])
     edited = st.data_editor(
-        df, hide_index=True, width="stretch", disabled=["key", "item", "kind"], key=f"bulk-{source}-{kinds}",
+        df, hide_index=True, width="stretch", disabled=["key", "item", "kind"],
+        key=edit_key("bulk", df, ["key", *fields]),
         column_config={"key": None,
                        "refresh": st.column_config.SelectboxColumn(options=curation.REFRESH),
                        "lifecycle": st.column_config.SelectboxColumn("status", options=curation.LIFECYCLE),

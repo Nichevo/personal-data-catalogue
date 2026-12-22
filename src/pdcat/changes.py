@@ -8,6 +8,7 @@ Saved views are filter sets kept in Settings under a name.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -50,7 +51,8 @@ def feed(cat: Catalogue, since: str, until: str | None = None, categories: set[s
             if cat_ in want:
                 rows.append({"at": r["at"], "item": r["asset_key"], "name": r["name"] or r["asset_key"],
                              "kind": r["kind"] or "", "source": r["source"] or "", "category": cat_,
-                             "change": r["change"], "detail": r["detail"] or "", "n": 1, "column": _column_of(r)})
+                             "change": r["change"], "detail": r["detail"] or "", "n": 1,
+                             "column": _column_of(r)})
     if "edit" in want:
         for r in cat.conn.execute(
                 "SELECT e.at, e.item, e.what, e.old_value, e.new_value, e.author, a.name, a.kind, a.source FROM edits e "
@@ -87,10 +89,21 @@ def feed(cat: Catalogue, since: str, until: str | None = None, categories: set[s
     return rows
 
 
+_NAME_TYPE = re.compile(
+    r"(.+?) ((?:n?(?:var)?char|n?text|sysname|string|str|object|category|u?int\d*|(?:big|small|tiny)int|integer|"
+    r"decimal\d*|numeric|float\d*|double|real|half_float|number|(?:small)?money|bit|bool(?:ean)?|date\d*|"
+    r"(?:small)?datetime\w*|timestamp|time\w*|duration|uniqueidentifier|xml|json|(?:var)?binary|image|geography|"
+    r"geometry|hierarchyid|rowversion|sql_variant|large_\w+|list|struct|map|dictionary|null)"
+    r"(?:\(.*\)|\[.*\]|<.*>)?)", re.I)
+
+
 def _column_of(r) -> str:
-    if (r["change"] or "").startswith("column ") and r["detail"]:
-        return r["detail"].split(" ")[0]
-    return ""
+    """The column a scan's change is about, from its text ("Order Qty int → bigint"; names can have spaces)."""
+    if not (r["change"] or "").startswith("column ") or not r["detail"]:
+        return ""
+    text = r["detail"].split(" → ")[0]
+    m = _NAME_TYPE.fullmatch(text)
+    return m.group(1) if m else text.rsplit(" ", 1)[0]
 
 
 def _pseudo_kind(item: str) -> str:
