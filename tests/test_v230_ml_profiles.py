@@ -4,7 +4,7 @@ import io
 import json
 import zipfile
 
-from test_v221_ml_opportunities import GR, POL, SOH, VEN, _draw, _lead, _profile, sc  # noqa: F401
+from test_v221_ml_opportunities import GR, NEWEST, POL, SOH, VEN, _draw, _lead, _profile, sc  # noqa: F401
 
 from pdcat import mlopps, mlquality
 from pdcat.pacing import full_table_asked, request_profiles
@@ -47,7 +47,7 @@ def test_mostly_blank_target_is_not_ready_and_not_suggested(sc):  # noqa: F811
     mlopps.refresh(sc)
     uid = _lead(sc)["uid"]
     mlopps.set_item(sc, uid, GR + "#ReceiptDate", role="target")
-    _profile(sc, GR, "ReceiptDate", 1000, 10, "2022-10-03", "2026-11-01", nulls=900)
+    _profile(sc, GR, "ReceiptDate", 1000, 10, "2022-10-03", NEWEST, nulls=900)
     t = _sig(mlopps.evaluate(sc, uid), "target")
     assert t["state"] == "partial" and "blank in 90%" in t["evidence"]
     other = mlopps.save(sc, "Another lead time", recipe="lead_time")
@@ -73,7 +73,7 @@ def test_history_unknown_until_profiled_and_sample_is_flagged(sc):  # noqa: F811
     mlopps.refresh(sc)
     h = _sig(mlopps.evaluate(sc, _lead(sc)["uid"]), "history")
     assert h["state"] == "missing" and "profiled" in h["evidence"]
-    _profile(sc, GR, "ReceiptDate", 2_300_000, 1500, "2022-10-03", "2026-11-01")
+    _profile(sc, GR, "ReceiptDate", 2_300_000, 1500, "2022-10-03", NEWEST)
     _set_profile(sc, GR, "ReceiptDate", method="sample of 100,000 rows for counts and ranges; common values from "
                                                "first 5,000 rows")
     e = mlopps.evaluate(sc, _lead(sc)["uid"])
@@ -162,7 +162,7 @@ def test_same_blank_share_as_target_warns_of_leakage(sc):  # noqa: F811
     uid = mlopps.save(sc, "Receipts")
     mlopps.set_item(sc, uid, GR + "#ReceiptDate", kind="column", role="target")
     mlopps.set_item(sc, uid, GR + "#Quantity", kind="column", role="feature")
-    _profile(sc, GR, "ReceiptDate", 1000, 300, "2022-10-03", "2026-11-01", nulls=200)
+    _profile(sc, GR, "ReceiptDate", 1000, 300, "2022-10-03", NEWEST, nulls=200)
     _profile(sc, GR, "Quantity", 1000, 300, "1", "500", nulls=205)
     assert any("Quantity" in w and "same as the target" in w for w in mlopps.evaluate(sc, uid)["leakage"])
 

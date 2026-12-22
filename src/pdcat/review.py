@@ -24,9 +24,12 @@ from typing import Any
 import pandas as pd
 
 from . import freshness, naming, pbimpact, reviewanswers, rulechecks, sqlchecks, trackers, unknownfiles
+from .history import _as_date
 from .profiling import HINT_TEXT, NOT_TYPE_HINTS
 from .store import Catalogue, now
+from .textclean import date_text
 
+OPEN_ENDED_YEAR = 2100   # 9999-12-31, 2199-12-31: "still valid", not a wrong date
 # rule: (label, category, base priority)
 RULES: dict[str, tuple[str, str, int]] = {
     "missing": ("Disappeared", "change", 35),
@@ -534,7 +537,7 @@ def _profile_candidates(cat: Catalogue, assets: dict, profiles: dict, used_by: C
 def _odd_values(profile: list[dict], placeholders: list[str] | None = None) -> list[str]:
     """Columns worth a look. A column that holds only a placeholder value (0, -1, N/A: see Settings) isn't odd."""
     found = []
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = datetime.now(timezone.utc).date() + timedelta(days=1)   # a day's grace for time zones
     known = list(reviewanswers.DEFAULT_PLACEHOLDERS) if placeholders is None else placeholders
     for p in profile:
         rows, nulls, col = p["row_count"] or 0, p["null_count"], p["column_name"]
@@ -551,8 +554,9 @@ def _odd_values(profile: list[dict], placeholders: list[str] | None = None) -> l
         if lo is not None and lo < 0 and QUANTITY_NAME.search(col):
             found.append(f"{col} has negative values (min {p['min_value']})")
         dtype = (p["data_type"] or "").lower()
-        if ("date" in dtype or "time" in dtype) and p["max_value"] and str(p["max_value"])[:10] > today:
-            found.append(f"{col} has future dates (max {str(p['max_value'])[:10]})")
+        newest = _as_date(date_text(str(p["max_value"] or ""))) if "date" in dtype or "time" in dtype else None
+        if newest and newest > today and newest.year < OPEN_ENDED_YEAR:
+            found.append(f"{col} has future dates (max {newest.isoformat()})")
     return found
 
 

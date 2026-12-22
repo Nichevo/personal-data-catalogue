@@ -15,6 +15,7 @@ from .common import (
     RELATION_LABELS,
     asset_button,
     badges,
+    edit_key,
     go,
     icon,
     kind_label,
@@ -493,7 +494,7 @@ def column_editor(cat: Catalogue, key: str, df: pd.DataFrame) -> None:
     df.insert(1, "business name", [mine.get(c, {}).get("business_name") or "" for c in df["column"]])
     df["SAP"] = [mine.get(c, {}).get("sap_name") or "" for c in df["column"]]
     editable = ("description", "sensitive", "business name", "SAP")
-    edited = st.data_editor(df, hide_index=True, width="stretch", key=f"coled-{key}",
+    edited = st.data_editor(df, hide_index=True, width="stretch", key=edit_key(f"coled-{key}", df, ["column", *editable]),
                             disabled=[c for c in df.columns if c not in editable],
                             column_config={"sensitive": st.column_config.CheckboxColumn(
                                 "🔒", help="Sensitive: values are never stored, shown or exported"),
@@ -522,7 +523,6 @@ def column_editor(cat: Catalogue, key: str, df: pd.DataFrame) -> None:
                     curation.set_column_extra(cat, key, col, "sap_name", r["SAP"])
             if not everywhere:  # describe_everywhere already rebuilt the search index
                 cat.reindex_search(key)
-            st.session_state.pop(f"coled-{key}", None)
             st.rerun()
 
 

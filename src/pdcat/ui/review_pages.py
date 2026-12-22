@@ -17,7 +17,7 @@ from pdcat.review import (
 )
 from pdcat.store import NOTE_TYPES, Catalogue
 
-from .common import asset_button, cached, go, page_title, selected_rows, selection_key
+from .common import asset_button, cached, edit_key, go, page_title, selected_rows, selection_key
 
 CATEGORY_ICONS = {"docs": "📝", "change": "🔄", "warning": "⚠️"}
 SORTS = {"Most important first": ("priority", False), "Most used first": ("used by", False),
@@ -333,7 +333,7 @@ def suggestions_editor(cat: Catalogue, key: str, widget: str, rows: list[dict] |
     st.caption(f"Suggested descriptions for {len(rows)} column(s). Edit the text, untick what's wrong, then Accept.")
     df = pd.DataFrame([{"accept": True, "column": r["column"], "description": r["text"], "from": r["source"]}
                        for r in rows])
-    edited = st.data_editor(df, hide_index=True, width="stretch", key=f"sugged-{widget}",
+    edited = st.data_editor(df, hide_index=True, width="stretch", key=edit_key(f"sugged-{widget}", df, ["column"]),
                             column_config={"accept": st.column_config.CheckboxColumn(width="small"),
                                            "column": st.column_config.TextColumn(disabled=True),
                                            "from": st.column_config.TextColumn(disabled=True),

@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .store import Catalogue
+from .store import Catalogue, in_parts
 
 CODE_KINDS = ("script", "notebook")
 
@@ -396,10 +396,9 @@ def hidden_from_map(cat: Catalogue, show_old: bool = False, old_versions: bool =
     if not show_old:
         from .folderroles import archived
         hidden |= archived(cat)  # inside a folder whose role is archive
-    if hidden:
-        old_parents = tuple(hidden)
-        marks = ", ".join("?" * len(old_parents))
-        hidden |= {r[0] for r in cat.conn.execute(f"SELECT key FROM assets WHERE parent IN ({marks})", old_parents)}
+    for parents in in_parts(set(hidden)):
+        marks = ", ".join("?" * len(parents))
+        hidden |= {r[0] for r in cat.conn.execute(f"SELECT key FROM assets WHERE parent IN ({marks})", parents)}
     return hidden
 
 

@@ -17,6 +17,7 @@ Everything reads the catalogue only.
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -29,6 +30,7 @@ TARGET_BLANK = 0.05             # a target blank in more than this share of rows
 PLACEHOLDERS = {"", "0", "00000000", "0000-00-00", "1900-01-01", "9999-12-31", "99991231", "#", "-", "n/a", "na",
                 "none", "null", "unknown", "?", "not assigned", "#n/a"}
 SQL_KINDS = ("table", "view")
+_FIRST_ROWS = re.compile(r"common values and charts from first ([\d,]+) rows")   # scan_sqlserver.profile_table
 
 
 def _ratio(a: Any, b: Any) -> float | None:
@@ -58,12 +60,24 @@ def top_values(p: dict[str, Any] | None) -> list[tuple[str, int]]:
     return out
 
 
+def values_base(p: dict[str, Any] | None) -> int:
+    """How many filled rows the most common values were counted over. A SQL table's counts and ranges come from the
+    whole table but its common values from the first rows only (the method says how many), so a share of all rows
+    would be far too small."""
+    p = p or {}
+    rows = p.get("row_count") or 0
+    m = _FIRST_ROWS.search(p.get("method") or "")
+    read = min(rows, int(m.group(1).replace(",", ""))) if m else rows
+    seen = sum(n for _v, n in top_values(p))   # never less than the values counted
+    return max(round(read * (1 - (blank_share(p) or 0.0))), seen)
+
+
 def placeholder_share(p: dict[str, Any] | None) -> tuple[str, float] | None:
     """The biggest stand-in blank among the most common values (0, 00000000, N/A...), with its share of the
     non-blank rows."""
     if not p:
         return None
-    filled = (p.get("row_count") or 0) - (p.get("null_count") or 0)
+    filled = values_base(p)
     if filled <= 0:
         return None
     best = None
@@ -211,7 +225,7 @@ def target_checks(x: Any, tool: str) -> list[dict[str, str]]:
         label = x.column_label(i["item"])
         distinct = p.get("distinct_count") or 0
         tops = top_values(p)
-        filled = (p.get("row_count") or 0) - (p.get("null_count") or 0)
+        filled = values_base(p)
         if tool in ("classification", "scoring") and tops and filled > 0 and distinct and distinct <= 10:
             rare = min(n for _v, n in tops) / filled
             if rare < 0.02:

@@ -28,7 +28,7 @@ from collections import defaultdict
 from typing import Any
 
 from .scanprogress import Report, quiet
-from .store import Catalogue, now
+from .store import Catalogue, like_escape, now
 
 READ_BUDGET = 120  # seconds of reading SQL per run; what's left is read on the next run
 SAVE_EVERY = 2.0  # seconds between saves of what has been read, so stopping keeps it
@@ -60,15 +60,16 @@ def ingest_keys(cat: Catalogue, source: str, database: str, rows: list[dict[str,
         else:
             dst = object_key(source, database, r["ref_schema"], r["ref_object"])
             fks[(key, dst, r.get("constraint_name") or "")].append((r["column_name"], r["ref_column"]))
-    prefix = f"sql://{source}/{database}/".lower()
+    inside = like_escape(f"sql://{source}/{database}/".lower()) + "%"   # DW_1 isn't DW-1
     with cat.conn:
-        for row in cat.conn.execute("SELECT key, attrs FROM assets WHERE key LIKE ?", (prefix + "%",)).fetchall():
+        for row in cat.conn.execute("SELECT key, attrs FROM assets WHERE key LIKE ? ESCAPE '\\'",
+                                    (inside,)).fetchall():
             attrs = json.loads(row["attrs"])
             pk = pks.get(row["key"], [])
             if attrs.get("primary_key", []) != pk:
                 attrs["primary_key"] = pk
                 cat.conn.execute("UPDATE assets SET attrs = ? WHERE key = ?", (json.dumps(attrs, default=str), row["key"]))
-        cat.conn.execute("DELETE FROM relationships WHERE how = 'fk' AND src_key LIKE ?", (prefix + "%",))
+        cat.conn.execute("DELETE FROM relationships WHERE how = 'fk' AND src_key LIKE ? ESCAPE '\\'", (inside,))
         for (src, dst, name), pairs in fks.items():
             cat.conn.execute(
                 "INSERT OR REPLACE INTO relationships (src_key, src_columns, dst_key, dst_columns, how, state, evidence) "

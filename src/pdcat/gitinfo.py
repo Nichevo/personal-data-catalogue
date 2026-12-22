@@ -47,10 +47,18 @@ def read_log(root: Path, since_days: int = 1095) -> dict[str, list[dict[str, str
     for line in out.stdout.splitlines():
         if line.startswith("@@" + SEP):
             _, commit, at, author, msg = (line.split(SEP) + ["", "", "", "", ""])[:5]
-            current = {"commit": commit, "at": at, "author": author, "message": msg}
+            current = {"commit": commit, "at": _utc(at), "author": author, "message": msg}
         elif line.strip() and current:
             files[line.strip().replace("\\", "/").lower()].append(current)
     return files
+
+
+def _utc(at: str) -> str:
+    """git's time ("2026-11-03T09:00:00+13:00") in UTC like every other time kept, so they sort and compare as text."""
+    try:
+        return datetime.fromisoformat(at).astimezone(timezone.utc).isoformat(timespec="seconds")
+    except ValueError:
+        return at
 
 
 def scan_git(cat: Catalogue) -> int:

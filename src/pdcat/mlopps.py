@@ -212,7 +212,10 @@ def split(cat: Catalogue, uid: str, variant: str | None = None) -> str:
     root = get(cat, src["parent"]) if src["parent"] else None
     base = root or src
     siblings = [o for o in list_opps(cat) if o["parent"] == base["uid"]]
-    letter = chr(ord("B") + len(siblings)) if len(siblings) < 25 else str(len(siblings) + 2)
+    # A deleted one leaves a gap, so counting them isn't enough ("Target B: late or on time" uses B too).
+    used = {m.group(1) for o in siblings if (m := re.match(r"Target (\w+)", o["variant"] or ""))}
+    letter = next((x for x in "BCDEFGHIJKLMNOPQRSTUVWXYZ" if x not in used), None) or \
+        next(str(n) for n in range(27, 28 + len(siblings)) if str(n) not in used)
     if not base.get("variant"):
         save(cat, base["name"], base["uid"], variant="Target A")
     new = save(cat, base["name"], None, recipe=src["recipe"], parent=base["uid"],
@@ -1387,6 +1390,11 @@ def feature_ideas(cat: Catalogue, uid: str, limit: int = 10) -> list[dict[str, A
 
 # ---- export pack ------------------------------------------------------------------------------------------------
 
+def _known(value: Any) -> Any:
+    """0 stays 0 in a CSV; only what isn't known is left empty."""
+    return "" if value is None else value
+
+
 def export_pack(cat: Catalogue, uid: str) -> bytes:
     """A zip for a data scientist: what the opportunity is, its readiness checks, tables and columns (with SAP
     names, types and profiles), related measures with DAX, the baseline, gaps, a starter query and notes."""
@@ -1412,9 +1420,9 @@ def export_pack(cat: Catalogue, uid: str) -> bytes:
         p = x.profiles.get((k, c)) or {}
         dictionary.append({"table": x.name(k), "column": c, "sap_name": x.col_sap.get((k, c)) or "",
                            "shown_as": x.column_label(i["item"]), "role": i.get("role") or "", "state": i["state"],
-                           "data_type": x.coltypes.get((k, c), ""), "rows": p.get("row_count") or "",
-                           "blank": p.get("null_count") or "", "distinct": p.get("distinct_count") or "",
-                           "min": p.get("min_value") or "", "max": p.get("max_value") or "",
+                           "data_type": x.coltypes.get((k, c), ""), "rows": _known(p.get("row_count")),
+                           "blank": _known(p.get("null_count")), "distinct": _known(p.get("distinct_count")),
+                           "min": _known(p.get("min_value")), "max": _known(p.get("max_value")),
                            "description": _col_desc(cat, k, c)})
     joins = []
     from .relationships import joins_for

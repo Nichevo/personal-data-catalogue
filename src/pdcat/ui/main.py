@@ -13,6 +13,7 @@ from .arrowsafe import install as install_arrow_fallback
 from .arrowsafe import sidebar_note
 from .common import go, go_page, icon, kind_label, open_catalogue, timed
 from .detail import detail
+from .picklabels import install as install_pick_labels
 
 Page = Callable[[Catalogue], None]
 
@@ -281,6 +282,7 @@ def session_start(cat: Catalogue) -> None:
 def main() -> None:
     st.set_page_config(page_title="Data catalogue", page_icon="🗃️", layout="wide")
     install_arrow_fallback()  # tables fall back to plain HTML when pyarrow's DLLs won't load
+    install_pick_labels()  # same-named items get different lines in drop-downs
     st.session_state["_timings"] = []
     cat = open_catalogue()
     try:

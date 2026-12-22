@@ -7,6 +7,7 @@ have: objects you cannot see are simply not listed.
 """
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from .config import SqlServerSource
@@ -225,6 +226,10 @@ def _type_label(c: dict[str, Any]) -> str:
     return t
 
 
+def _over_limit(limit: int) -> str:
+    return f"Reached the limit of {limit} tables for one run. The rest stay in the queue for next time."
+
+
 def profile_tables(cat: Catalogue, src: SqlServerSource, keys: list[str], progress=print,
                    connector=None, pacer=None, max_tables: int | None = None) -> dict[str, str]:
     """Profile scanned tables/views on this server, at the controlled pace. `max_tables` overrides the
@@ -246,14 +251,13 @@ def profile_tables(cat: Catalogue, src: SqlServerSource, keys: list[str], progre
     s = settings(cat)
     limit = int(max_tables) if max_tables else int(s["sql_max_tables_per_run"])
     pacer = pacer or Pacer(cat, src.name)
+    found = [a for a in (cat.get_asset(k) for k in keys) if a and a["source"] == src.name
+             and a["kind"] in ("table", "view")]
     by_db: dict[str, list[dict[str, Any]]] = {}
-    for key in keys:
-        asset = cat.get_asset(key)
-        if asset and asset["source"] == src.name and asset["kind"] in ("table", "view"):
-            by_db.setdefault(asset["attrs"]["database"], []).append(asset)
+    for asset in found[:limit]:  # the first ones asked for, whichever database they are in
+        by_db.setdefault(asset["attrs"]["database"], []).append(asset)
 
     errors: dict[str, str] = {}
-    done = 0
 
     def failed(asset: dict[str, Any], e: BaseException | str) -> None:
         text = e if isinstance(e, str) else f"{type(e).__name__}: {e}" if isinstance(e, UnicodeError) else str(e)
@@ -273,9 +277,6 @@ def profile_tables(cat: Catalogue, src: SqlServerSource, keys: list[str], progre
             try:
                 cur = conn.cursor()
                 for asset in assets:
-                    if done >= limit:
-                        raise PacingStopped(f"Reached the limit of {limit} tables for one run. "
-                                            "The rest stay in the queue for next time.")
                     try:
                         _profile_one(cat, pacer, cur, asset, database, s, progress)
                     except PacingStopped:
@@ -286,13 +287,13 @@ def profile_tables(cat: Catalogue, src: SqlServerSource, keys: list[str], progre
                             raise PacingStopped(f"{asset['name']} timed out, so the run stopped to go easy on the "
                                                 "server. Raise the time limit or sample size on the Settings page, "
                                                 "or skip this table.") from e
-                        continue
-                    done += 1
             finally:
                 try:
                     conn.close()
                 except Exception:
                     pass
+        if len(found) > limit:
+            raise PacingStopped(_over_limit(limit))
     finally:
         cat.rebuild_search()
     return errors
@@ -423,11 +424,13 @@ def _cols(part: list) -> str:
 
 def run_queue(cat: Catalogue, sources: list[SqlServerSource], progress=print, connector=None,
               max_tables: int | None = None) -> dict[str, Any]:
-    """Profile every approved table in the queue, up to `max_tables` (default: the setting) in this run.
-    Returns {"done", "failed", "stopped"}."""
-    from .pacing import Pacer, PacingStopped, queue
+    """Profile every approved table in the queue, up to `max_tables` (default: the setting) in this run, the ones
+    asked for longest ago first: with more weekly tables than one run may take, going by name would do the same
+    first ones every week and never reach the rest. Returns {"done", "failed", "stopped"}."""
+    from .pacing import Pacer, PacingStopped, queue, queue_state, settings
     cat.set_setting("sql_stop_requested", False, quiet=True)
-    approved = [q["asset_key"] for q in queue(cat, ("approved",))]
+    max_tables = int(max_tables or settings(cat)["sql_max_tables_per_run"])
+    approved = [q["asset_key"] for q in sorted(queue(cat, ("approved",)), key=lambda q: q["requested_at"] or "")]
     result: dict[str, Any] = {"done": 0, "failed": 0, "stopped": None, "left": 0, "skipped": 0}
     by_name = {s.name.lower(): s for s in sources}
     for name in sorted({k.split("/")[2] for k in approved if k.startswith("sql://")}):
@@ -438,20 +441,19 @@ def run_queue(cat: Catalogue, sources: list[SqlServerSource], progress=print, co
             result["skipped"] += len(mine)
             continue
         try:
-            before = cat.conn.execute("SELECT COUNT(*) FROM profile_queue WHERE state = 'done'").fetchone()[0]
-            left = max_tables - result["done"] if max_tables else None
-            if left is not None and left <= 0:
-                result["stopped"] = (f"Reached the limit of {max_tables} tables for one run. "
-                                     "The rest stay in the queue for next time.")
+            left = max_tables - result["done"] - result["failed"]
+            if left <= 0:
+                result["stopped"] = _over_limit(max_tables)
                 break
-            errors = profile_tables(cat, src, mine, progress, connector, Pacer(cat, src.name), max_tables=left)
-            result["failed"] += len(errors)
+            profile_tables(cat, src, mine, progress, connector, Pacer(cat, src.name), max_tables=left)
         except PacingStopped as e:
             result["stopped"] = str(e)
             progress(str(e))
             break
         finally:
-            after = cat.conn.execute("SELECT COUNT(*) FROM profile_queue WHERE state = 'done'").fetchone()[0]
-            result["done"] += after - before
+            # from the queue itself, so what a run stopped early did and couldn't do is counted too
+            states = Counter(queue_state(cat, k) for k in mine)
+            result["done"] += states["done"]
+            result["failed"] += states["failed"]
     result["left"] = len(queue(cat, ("approved",)))
     return result

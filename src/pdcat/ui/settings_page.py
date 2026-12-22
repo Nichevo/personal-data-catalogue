@@ -43,7 +43,12 @@ def settings_page(cat: Catalogue) -> None:
                                50_000)
         sample = c5.number_input(pacing.LABELS["sql_sample_rows"], 1000, 10**8, int(s["sql_sample_rows"]), 10_000)
         top = c6.number_input(pacing.LABELS["sql_top_values_rows"], 100, 10**7, int(s["sql_top_values_rows"]), 1000)
-        quiet = st.text_input(pacing.LABELS["sql_quiet_hours"], value=s["sql_quiet_hours"])
+        c10, c11 = st.columns([1, 2])
+        planned = c10.number_input(pacing.LABELS["sql_max_tables_scheduled"], 0, 10_000,
+                                   int(s["sql_max_tables_scheduled"]),
+                                   help="For `pdcat profile --queue`, which the scheduled scan runs. Set it to at least "
+                                        "the number of tables with a weekly rule, or some wait a week longer.")
+        quiet = c11.text_input(pacing.LABELS["sql_quiet_hours"], value=s["sql_quiet_hours"])
         c7, c8, c9 = st.columns(3)
         stop = c7.checkbox(pacing.LABELS["sql_stop_on_timeout"], value=bool(s["sql_stop_on_timeout"]))
         defs = c8.checkbox(pacing.LABELS["sql_scan_definitions"], value=bool(s["sql_scan_definitions"]),
@@ -53,7 +58,8 @@ def settings_page(cat: Catalogue) -> None:
                                  "creates for database diagrams.")
         if st.form_submit_button("Save", type="primary"):
             for k, v in {"sql_pause_seconds": pause, "sql_timeout_seconds": int(timeout),
-                         "sql_max_tables_per_run": int(cap), "sql_sample_over_rows": int(over),
+                         "sql_max_tables_per_run": int(cap), "sql_max_tables_scheduled": int(planned),
+                         "sql_sample_over_rows": int(over),
                          "sql_sample_rows": int(sample), "sql_top_values_rows": int(top),
                          "sql_quiet_hours": quiet.strip(), "sql_stop_on_timeout": stop,
                          "sql_scan_definitions": defs, "sql_skip_tool_tables": tools}.items():

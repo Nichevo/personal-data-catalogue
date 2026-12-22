@@ -14,7 +14,7 @@ import re
 import uuid
 from typing import Any
 
-from .store import Catalogue, now, split_tags
+from .store import Catalogue, like_escape, now, split_tags
 
 SECTIONS = ["Business rules", "Definitions", "How-to", "History", "Data quirks", "Other"]
 
@@ -161,8 +161,8 @@ def _resolve_tables(cat: Catalogue, names: list[str]) -> list[str]:
     keys = []
     for name in names:
         obj = name.split(".")[-1].lower()
-        for r in cat.conn.execute("SELECT key FROM assets WHERE kind IN ('table', 'view') AND key LIKE ?",
-                                  (f"%.{obj}",)):
+        for r in cat.conn.execute("SELECT key FROM assets WHERE kind IN ('table', 'view') AND key LIKE ? "
+                                  "ESCAPE '\\'", (f"%.{like_escape(obj)}",)):
             if r["key"] not in keys:
                 keys.append(r["key"])
     return keys

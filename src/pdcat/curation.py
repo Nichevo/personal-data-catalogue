@@ -10,6 +10,7 @@ charts), later profiles skip them, and every export leaves them out.
 """
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -155,7 +156,8 @@ def is_sensitive(sensitive: set[tuple[str, str]], key: str, column: str | None =
 
 
 def purge_values(cat: Catalogue, key: str, column: str | None = None) -> None:
-    """Delete stored values (min, max, common values, charts) for a column, or a whole item."""
+    """Delete stored values (min, max, common values, charts) for a column, or a whole item: in its profile, in the
+    profiles kept over time, and the key values a change tracker noted when that key is the column."""
     where, params = "asset_key = ?", [key]
     if column is not None:
         where += " AND lower(column_name) = lower(?)"
@@ -163,6 +165,12 @@ def purge_values(cat: Catalogue, key: str, column: str | None = None) -> None:
     with cat.conn:
         cat.conn.execute(f"UPDATE profiles SET min_value = NULL, max_value = NULL, mean_value = NULL, "
                          f"top_values = '[]', histogram = NULL, percentiles = NULL WHERE {where}", params)
+        cat.conn.execute(f"UPDATE profile_history SET min_value = NULL, max_value = NULL, mean_value = NULL "
+                         f"WHERE {where}", params)
+        shape = cat.conn.execute("SELECT shape FROM tracker_info WHERE tracker_key = ?", (key,)).fetchone()
+        tracked = (json.loads(shape[0] or "{}").get("key") or "") if shape else ""
+        if shape and (column is None or tracked.lower() == column.lower()):
+            cat.conn.execute("DELETE FROM tracker_keys WHERE tracker_key = ?", (key,))
 
 
 def sensitive_suggestions(cat: Catalogue) -> list[dict[str, Any]]:

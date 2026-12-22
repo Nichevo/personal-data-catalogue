@@ -13,7 +13,7 @@ import re
 import sqlite3
 import uuid
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +21,7 @@ from typing import Any
 
 from .searchwords import SETTING as SEARCH_WORDS_SETTING
 from .searchwords import STARTER, alternatives, fts_term, phrase_matches, split_name, squash, words
+from .textclean import date_text
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS assets (
@@ -756,9 +757,16 @@ def like_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def column_notes(key: str) -> str:
+    """SQL for "note n is on one of this item's columns" (their keys are the item's key, "#", the column's name).
+    A range rather than LIKE: "_" in a table's name would match any letter there, so STOCK_A counted STOCKXA's."""
+    return f"(n.asset_key >= {key} || '#' AND n.asset_key < {key} || '$')"
+
+
 SCHEMA_VERSION = 3  # 3 = version 2.1
 INSIDE_MIN = 3  # typed words this long or longer also match inside names
 SEARCH_INDEX_VERSION = 2  # 2 = version 2.19: names indexed by their CamelCase parts too
+STORED_VALUES_VERSION = 1  # 1 = version 2.34: see Catalogue._fix_stored_values
 LOCK_WAIT = 60  # seconds
 
 # Columns added to v1 tables. Added in place by the upgrade; nothing is dropped.
@@ -790,6 +798,13 @@ NOTE_TYPES = {"note": "Note", "issue": "Data issue", "example": "Example values"
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def in_parts(values: Iterable[Any], size: int = 5000) -> Iterator[list[Any]]:
+    """A long list in parts for `WHERE key IN (?, ?...)`: SQLite takes 32,766 values in one query at most."""
+    values = list(values)
+    for i in range(0, len(values), size):
+        yield values[i:i + size]
 
 
 def split_tags(tags: str) -> list[str]:
@@ -830,6 +845,7 @@ class Catalogue:
             raise
         self.fts = self._create_search_index()
         self._upgrade_search_index()
+        self._fix_stored_values()
 
     def close(self) -> None:
         self.conn.close()
@@ -937,6 +953,33 @@ class Catalogue:
         except sqlite3.OperationalError:
             pass
 
+    def _fix_stored_values(self) -> None:
+        """Once, on a catalogue from before 2.34: dates SQL Server wrote as "Nov  1 2026 12:00AM" are rewritten so
+        date checks can read them, the values of sensitive columns that were left in the profile history and in
+        change trackers are deleted, and sources taken out of the catalogue stop counting in the growth graphs."""
+        if int(self.setting("stored_values_version", 0)) >= STORED_VALUES_VERSION:
+            return
+        from .curation import purge_values
+        from .growth import record_removed
+        try:
+            with self.conn:
+                for table in ("profiles", "profile_history"):
+                    rows = self.conn.execute(
+                        f"SELECT rowid, min_value, max_value FROM {table} WHERE max_value GLOB '*[0-9]:[0-9][0-9]*'"
+                    ).fetchall()
+                    self.conn.executemany(
+                        f"UPDATE {table} SET min_value = ?, max_value = ? WHERE rowid = ?",
+                        [(value_text(r["min_value"]), value_text(r["max_value"]), r["rowid"]) for r in rows])
+                for r in self.conn.execute("SELECT DISTINCT source FROM scan_counts WHERE source NOT IN "
+                                           "(SELECT DISTINCT source FROM assets)").fetchall():
+                    record_removed(self, r["source"])
+            for r in self.conn.execute("SELECT asset_key, NULL AS col FROM item_info WHERE sensitive = 1 UNION ALL "
+                                       "SELECT asset_key, column_name FROM column_info WHERE sensitive = 1").fetchall():
+                purge_values(self, r["asset_key"], r["col"])
+            self.set_setting("stored_values_version", STORED_VALUES_VERSION, quiet=True)
+        except sqlite3.OperationalError:
+            pass  # another writer holds the catalogue: tried again next time
+
     def abbreviations(self) -> dict[str, str]:
         """Short forms and what they stand for, used by search (SOH = Stock on hand)."""
         saved = self.setting(SEARCH_WORDS_SETTING)
@@ -1017,11 +1060,11 @@ class Catalogue:
         with self.conn:
             gone = [r[0] for r in self.conn.execute(
                 "SELECT key FROM assets WHERE source = ? AND status = 'active'", (source,)) if r[0] not in seen]
-            if gone:
-                marks = ",".join("?" * len(gone))
-                self.conn.execute(f"UPDATE assets SET status = 'missing' WHERE key IN ({marks})", gone)
-                self.conn.execute(f"DELETE FROM links WHERE source = ? AND src_key IN ({marks})", (source, *gone))
-                self.conn.execute(f"DELETE FROM columns WHERE asset_key IN ({marks})", gone)
+            for part in in_parts(gone):  # a removed top folder can drop more items than one query may name
+                marks = ",".join("?" * len(part))
+                self.conn.execute(f"UPDATE assets SET status = 'missing' WHERE key IN ({marks})", part)
+                self.conn.execute(f"DELETE FROM links WHERE source = ? AND src_key IN ({marks})", (source, *part))
+                self.conn.execute(f"DELETE FROM columns WHERE asset_key IN ({marks})", part)
             record_changes(self, token["before"], snapshot(self, source), first_scan=not token["before"])
             counts = dict(self.conn.execute(
                 "SELECT kind, COUNT(*) FROM assets WHERE source = ? AND status = 'active' GROUP BY kind",
@@ -1203,11 +1246,12 @@ class Catalogue:
             else:
                 found = index.get(obj, [])
             if len(before) >= 1:
-                found = [c for c in found if c["schema"] == before[-1]]
+                found = [c for c in found if _part_matches(before[-1], c["schema"])]
             if len(before) >= 2:
-                found = [c for c in found if c["database"] == before[-2]]
+                found = [c for c in found if _part_matches(before[-2], c["database"])]
             if len(before) >= 3:
-                found = [c for c in found if before[-3] in (c["server"], c["source"])]
+                found = [c for c in found if _part_matches(before[-3], c["server"])
+                         or _part_matches(before[-3], c["source"])]
             cands += [c for c in found if c not in cands]
         if len(cands) > 1 and hint:
             hinted = [c for c in cands if _matches_hint(c, hint)]
@@ -1400,7 +1444,7 @@ class Catalogue:
         select = f"""
             SELECT s.key, s.kind, s.source, COALESCE(a.name, {_KNOWLEDGE_NAME}, s.key) AS name, a.description, a.status,
                    {{snippet}} AS snippet, i.lifecycle, i.trust, i.sensitive, i.purpose,
-                   (SELECT COUNT(*) FROM notes n WHERE n.asset_key = s.key OR n.asset_key LIKE s.key || '#%') AS note_count,
+                   (SELECT COUNT(*) FROM notes n WHERE n.asset_key = s.key OR {column_notes('s.key')}) AS note_count,
                    {{score}} AS _score
             FROM search_idx s LEFT JOIN assets a ON a.key = s.key LEFT JOIN item_info i ON i.asset_key = s.key
             WHERE {{where}} ORDER BY {{order}} LIMIT ?"""
@@ -1511,7 +1555,7 @@ class Catalogue:
             params.append(source)
         return self.conn.execute(
             f"""SELECT key, kind, source, name, description, status,
-                       (SELECT COUNT(*) FROM notes n WHERE n.asset_key = a.key OR n.asset_key LIKE a.key || '#%') AS note_count
+                       (SELECT COUNT(*) FROM notes n WHERE n.asset_key = a.key OR {column_notes('a.key')}) AS note_count
                 FROM assets a WHERE {' AND '.join(filters)} ORDER BY kind, name LIMIT ?""",
             (*params, limit),
         ).fetchall()
@@ -1559,12 +1603,12 @@ class Catalogue:
     def needs_documentation(self, limit: int = 50) -> list[sqlite3.Row]:
         """Tables and views with no description and no notes, most used by your code first."""
         return self.conn.execute(
-            """SELECT a.key, a.kind, a.source, a.name, a.description, a.status, 0 AS note_count,
+            f"""SELECT a.key, a.kind, a.source, a.name, a.description, a.status, 0 AS note_count,
                       (SELECT COUNT(DISTINCT l.src_key) FROM links l WHERE l.dst_key = a.key) AS used_by
                FROM assets a
                WHERE a.kind IN ('table', 'view') AND a.status = 'active'
                  AND COALESCE(a.description, '') = ''
-                 AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.asset_key = a.key OR n.asset_key LIKE a.key || '#%')
+                 AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.asset_key = a.key OR {column_notes('a.key')})
                ORDER BY used_by DESC, a.name LIMIT ?""",
             (limit,),
         ).fetchall()
@@ -1683,8 +1727,12 @@ class Catalogue:
 
     def remove_folder(self, name: str) -> None:
         """Forget a folder and everything scanned from it (notes are kept)."""
+        from .growth import record_removed
         with self.conn:
+            record_removed(self, name)
             self.conn.execute("DELETE FROM folders WHERE name = ?", (name,))
+            self.conn.execute("DELETE FROM profile_queue WHERE asset_key IN (SELECT key FROM assets WHERE source = ?)",
+                              (name,))
             self.conn.execute("DELETE FROM profiles WHERE asset_key IN (SELECT key FROM assets WHERE source = ?)", (name,))
             self.conn.execute("DELETE FROM columns WHERE asset_key IN (SELECT key FROM assets WHERE source = ?)", (name,))
             self.conn.execute("DELETE FROM links WHERE source = ?", (name,))
@@ -1720,8 +1768,8 @@ class Catalogue:
     def notes(self, key: str, *, include_columns: bool = True) -> list[sqlite3.Row]:
         if include_columns:
             return self.conn.execute(
-                "SELECT * FROM notes WHERE asset_key = ? OR asset_key LIKE ? || '#%' ORDER BY created_at DESC",
-                (key, key),
+                "SELECT * FROM notes n WHERE asset_key = :key OR " + column_notes(":key") + " ORDER BY created_at DESC",
+                {"key": key},
             ).fetchall()
         return self.conn.execute("SELECT * FROM notes WHERE asset_key = ? ORDER BY created_at DESC", (key,)).fetchall()
 
@@ -1802,7 +1850,7 @@ class Catalogue:
                        histogram, percentiles, hints)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [(asset_key, c["name"], c.get("ordinal", i + 1), c.get("data_type"), c.get("rows"), c.get("nulls"),
-                  c.get("distinct"), _text(c.get("min")), _text(c.get("max")), c.get("mean"),
+                  c.get("distinct"), value_text(c.get("min")), value_text(c.get("max")), c.get("mean"),
                   json.dumps(c.get("top") or [], default=str), method, ts,
                   json.dumps(c["histogram"], default=str) if c.get("histogram") else None,
                   json.dumps(c["percentiles"], default=str) if c.get("percentiles") else None,
@@ -1862,6 +1910,14 @@ class Catalogue:
             self.reindex_search(row[0])
 
 
+def _part_matches(part: str, value: str) -> bool:
+    """A schema, database or server in a name matches a scanned one. A part the code works out at run time
+    (to_sql("sales", schema=cfg.schema) gives "{}.sales") matches any."""
+    if "{}" not in part:
+        return part == value
+    return re.fullmatch(re.escape(part).replace(r"\{\}", ".*"), value or "") is not None
+
+
 def _matches_hint(candidate: dict[str, str], hint: str) -> bool:
     hint = hint.lower()
     if "/" in hint:
@@ -1870,7 +1926,7 @@ def _matches_hint(candidate: dict[str, str], hint: str) -> bool:
     return candidate["database"] == hint
 
 
-def _text(v: Any) -> str | None:
+def value_text(v: Any) -> str | None:
     """Store min/max values as readable text whatever their type (numbers, dates, numpy scalars)."""
     if v is None:
         return None
@@ -1881,7 +1937,7 @@ def _text(v: Any) -> str | None:
         v = v.item()
     if isinstance(v, float):
         return str(int(v)) if v.is_integer() and abs(v) < 1e15 else f"{v:.10g}"
-    return str(v)
+    return date_text(v) if isinstance(v, str) else str(v)
 
 
 def _norm_path(p: str) -> str:

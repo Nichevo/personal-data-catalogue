@@ -264,7 +264,16 @@ def selected_rows(event, count: int) -> list[int]:
 
 
 def selection_key(base: str, ids) -> str:
-    """A table widget key that changes whenever the rows shown change, so ticks never slide onto other rows."""
+    """A table widget key that changes whenever the rows shown change, so ticks never slide onto other rows.
+
+    For an editable table (st.data_editor) pass the rows with their editable values (see `edit_key`): Streamlit keeps
+    edits by row number and puts them on whatever row has that number next, so once an edit is saved and the rows
+    are sorted again it would land on another row."""
     import hashlib
     digest = hashlib.md5("\n".join(str(i) for i in ids).encode("utf-8")).hexdigest()[:10]
     return f"{base}-{digest}"
+
+
+def edit_key(base: str, df, columns: list[str]) -> str:
+    """The key for an editable table: changes with the rows shown and with their saved values in `columns`."""
+    return selection_key(base, df[columns].astype(str).itertuples(index=False, name=None))
